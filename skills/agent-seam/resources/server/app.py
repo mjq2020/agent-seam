@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 HOST = os.environ.get("SEAM_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SEAM_PORT", "8787"))
@@ -275,7 +275,7 @@ def format_compact_line(n: dict[str, Any], state_status: str = "unread") -> str:
 
 
 DASHBOARD_HTML = """<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -319,50 +319,50 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div class="row">
     <input id="proj" placeholder="Project" style="width:140px" />
     <input id="tok" type="password" placeholder="X-Project-Token" style="width:200px" />
-    <button onclick="saveAuth()">连接 / 刷新</button>
+    <button onclick="saveAuth()">Connect / Refresh</button>
   </div>
 </header>
 <main>
   <div class="tabs">
-    <button id="t-notices" class="active" onclick="showTab('notices')">变更通知</button>
-    <button id="t-publish" class="sec" onclick="showTab('publish')">+ 手动登记变更</button>
-    <button id="t-modules" class="sec" onclick="showTab('modules')">模块依赖图</button>
+    <button id="t-notices" class="active" onclick="showTab('notices')">Notices</button>
+    <button id="t-publish" class="sec" onclick="showTab('publish')">+ Publish Notice</button>
+    <button id="t-modules" class="sec" onclick="showTab('modules')">Module Graph</button>
   </div>
 
   <section id="sec-notices">
     <div class="bar row">
-      <input id="f-mod" placeholder="筛选目标模块 (如 billing)" />
-      <select id="f-stage"><option value="">全部阶段</option><option value="active">active</option><option value="draft">draft</option></select>
-      <select id="f-sev"><option value="">全部级别</option><option value="breaking">breaking</option><option value="behavior">behavior</option><option value="deprecation">deprecation</option><option value="additive">additive</option></select>
-      <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="f-arch" /> 含已归档</label>
-      <button class="sec" onclick="loadNotices()">查询</button>
+      <input id="f-mod" placeholder="Filter target module (e.g. billing)" />
+      <select id="f-stage"><option value="">All stages</option><option value="active">active</option><option value="draft">draft</option></select>
+      <select id="f-sev"><option value="">All severities</option><option value="breaking">breaking</option><option value="behavior">behavior</option><option value="deprecation">deprecation</option><option value="additive">additive</option></select>
+      <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="f-arch" /> Include archived</label>
+      <button class="sec" onclick="loadNotices()">Search</button>
     </div>
     <div id="list"></div>
   </section>
 
   <section id="sec-publish" class="hidden">
     <div class="card">
-      <h3 style="margin-top:0">登记跨模块契约变更（网页 AI 用户适用）</h3>
+      <h3 style="margin-top:0">Publish Cross-Module Contract Notice (Web AI Friendly)</h3>
       <div class="row" style="margin-bottom:8px">
-        <input id="p-from" placeholder="来源模块 (from_module)*" />
-        <input id="p-to" placeholder="目标模块逗号分隔 (可选, 自动按订阅路由)" style="width:260px" />
-        <input id="p-key" placeholder="contract_key* (如 api:POST:/v1/orders)" style="width:250px" />
+        <input id="p-from" placeholder="Source module (from_module)*" />
+        <input id="p-to" placeholder="Target modules CSV (optional, auto-routed)" style="width:280px" />
+        <input id="p-key" placeholder="contract_key* (e.g. api:POST:/v1/orders)" style="width:260px" />
       </div>
       <div class="row" style="margin-bottom:8px">
         <select id="p-sev"><option value="breaking">breaking</option><option value="behavior">behavior</option><option value="deprecation">deprecation</option><option value="additive">additive</option></select>
-        <select id="p-stage"><option value="draft">draft (预告)</option><option value="active">active (已合入)</option></select>
-        <input id="p-branch" placeholder="分支名 (如 feat/order)" />
-        <input id="p-author" placeholder="作者" />
+        <select id="p-stage"><option value="draft">draft (heads-up)</option><option value="active">active (merged)</option></select>
+        <input id="p-branch" placeholder="Branch (e.g. feat/order)" />
+        <input id="p-author" placeholder="Author" />
       </div>
-      <div style="margin-bottom:8px"><input id="p-sum" placeholder="一句话变更摘要 (<=60字)*" style="width:100%" /></div>
+      <div style="margin-bottom:8px"><input id="p-sum" placeholder="One-line summary (<=60 chars)*" style="width:100%" /></div>
       <div class="diff" style="margin-bottom:8px">
-        <textarea id="p-before" rows="3" placeholder="Before (原契约)"></textarea>
-        <textarea id="p-after" rows="3" placeholder="After (新契约)"></textarea>
+        <textarea id="p-before" rows="3" placeholder="Before (previous contract)"></textarea>
+        <textarea id="p-after" rows="3" placeholder="After (new contract)"></textarea>
       </div>
-      <div style="margin-bottom:8px"><textarea id="p-act" rows="2" style="width:100%" placeholder="下游需要执行的最小适配动作"></textarea></div>
+      <div style="margin-bottom:8px"><textarea id="p-act" rows="2" style="width:100%" placeholder="Minimal adaptation action required by consumers"></textarea></div>
       <div class="row">
-        <input id="p-refs" placeholder="代码位置逗号分隔 (如 api/order.py:42)" style="flex:1" />
-        <button onclick="publishNotice()">发布通知</button>
+        <input id="p-refs" placeholder="Code refs CSV (e.g. api/order.py:42)" style="flex:1" />
+        <button onclick="publishNotice()">Publish</button>
       </div>
     </div>
   </section>
@@ -405,7 +405,7 @@ async function loadNotices(){
   try{
     const res = await api('/v1/notices?'+q.toString());
     const el = $('list');
-    if(!res.notices.length){ el.innerHTML='<div class="card" style="color:var(--muted)">暂无匹配的契约变更通知</div>'; return; }
+    if(!res.notices.length){ el.innerHTML='<div class="card" style="color:var(--muted)">No matching contract notices.</div>'; return; }
     el.innerHTML = res.notices.map(n=>{
       const states = (n.states||[]).map(s=>`<span class="tag st-${esc(s.status)}">${esc(s.module)}:${esc(s.status)}${s.note?' ('+esc(s.note)+')':''}</span>`).join('');
       return `<div class="card">
@@ -416,36 +416,36 @@ async function loadNotices(){
             <strong>#${n.id} ${esc(n.summary)}</strong>
           </div>
           <div class="row">
-            <button class="sec" onclick='copyPrompt(${JSON.stringify(n)})'>复制 AI 适配 Prompt</button>
+            <button class="sec" onclick='copyPrompt(${JSON.stringify(n)})'>Copy AI Guarded Prompt</button>
           </div>
         </div>
-        <div class="meta">${esc(n.from_module)} → ${esc((n.to_modules||[]).join(', '))} | key: <code>${esc(n.contract_key)}</code> | v${n.version} | branch: ${esc(n.branch||'-')} | by ${esc(n.author||'-')} | ${esc(n.updated_at)}</div>
+        <div class="meta">${esc(n.from_module)} -> ${esc((n.to_modules||[]).join(', '))} | key: <code>${esc(n.contract_key)}</code> | v${n.version} | branch: ${esc(n.branch||'-')} | by ${esc(n.author||'-')} | ${esc(n.updated_at)}</div>
         <div class="diff">
           <div class="box"><strong>Before:</strong>\n${esc(n.before||'-')}</div>
           <div class="box"><strong>After:</strong>\n${esc(n.after||'-')}</div>
         </div>
         <div class="meta" style="margin-top:8px"><strong>Action:</strong> ${esc(n.action_required||'-')} | <strong>Refs:</strong> ${esc((n.refs||[]).join(', '))}</div>
-        <div style="margin-top:8px">${states || '<span class="meta">无下游待办状态</span>'}</div>
+        <div style="margin-top:8px">${states || '<span class="meta">No consumer states</span>'}</div>
       </div>`;
     }).join('');
-  }catch(e){ toast('加载失败: '+e.message); }
+  }catch(e){ toast('Failed to load: '+e.message); }
 }
 function copyPrompt(n){
   const p = [
     `[Agent Seam #${n.id} | ${n.severity.toUpperCase()} | ${n.stage.toUpperCase()}]`,
-    `上游模块: ${n.from_module} | Key: ${n.contract_key}`,
-    `摘要: ${n.summary}`,
+    `Producer: ${n.from_module} | Key: ${n.contract_key}`,
+    `Summary: ${n.summary}`,
     `Before: ${n.before}`,
     `After: ${n.after}`,
-    `建议动作: ${n.action_required}`,
-    `代码引用: ${(n.refs||[]).join(', ')}`,
+    `Action: ${n.action_required}`,
+    `Refs: ${(n.refs||[]).join(', ')}`,
     ``,
-    `【强制约束 - 禁止过度改动】`,
-    n.stage==='draft' ? `1. 本通知为 DRAFT 预告，严禁修改任何代码，只做风险评估。` : `1. 先只读分析，输出《适配评估单》（涉及文件、函数、预计行数、Out-of-Scope），待我确认后再给补丁。`,
-    `2. 优先在 Client/Adapter/DTO 边界层消化变更，不要扩散重构内部业务逻辑。`,
-    `3. 单次改动严格控制在最小范围（<=5 文件 / <=100 行），不得修改本模块对外接口。`
+    `[MANDATORY ANTI-OVER-EDITING GUARDRAILS]`,
+    n.stage==='draft' ? `1. DRAFT notice (READ-ONLY): Do NOT edit any code; provide risk analysis only.` : `1. Read-only triage first: output an Impact & Modification Budget table (files, functions, estimated lines, Out-of-Scope) and wait for my approval before proposing edits.`,
+    `2. Prioritize Client/Adapter/DTO boundary conversion; do NOT ripple renames into internal domain logic.`,
+    `3. Keep edits minimal (<=5 files / <=100 lines) and do NOT alter this module's own public exports.`
   ].join('\n');
-  navigator.clipboard.writeText(p).then(()=>toast('已复制极简 Prompt 到剪贴板'));
+  navigator.clipboard.writeText(p).then(()=>toast('Copied guarded AI prompt to clipboard'));
 }
 async function publishNotice(){
   try{
@@ -464,23 +464,23 @@ async function publishNotice(){
       refs: $('p-refs').value.split(',').map(s=>s.trim()).filter(Boolean)
     };
     const res = await api('/v1/notices', {method:'POST', body:JSON.stringify(body)});
-    toast('发布成功 #' + res.notice.id);
+    toast('Published #' + res.notice.id);
     showTab('notices'); loadNotices();
-  }catch(e){ toast('发布失败: '+e.message); }
+  }catch(e){ toast('Publish failed: '+e.message); }
 }
 async function loadModules(){
   if(!$('proj').value || !$('tok').value) return;
   try{
     const res = await api('/v1/modules');
     const el = $('mod-list');
-    if(!res.modules.length){ el.innerHTML='<div class="card" style="color:var(--muted)">暂未同步模块拓扑（可运行 seam_cli.py module sync）</div>'; return; }
+    if(!res.modules.length){ el.innerHTML='<div class="card" style="color:var(--muted)">No modules synced yet (run seam_cli.py module sync).</div>'; return; }
     el.innerHTML = res.modules.map(m=>`<div class="card">
       <strong>${esc(m.name)}</strong> <span class="tag stg-${m.status==='active'?'active':'draft'}">${esc(m.status)}</span>
       <div class="meta">depends_on: ${esc((m.depends_on||[]).join(', ')||'-')}</div>
       <div class="meta">subscribers: ${esc((m.subscribers||[]).join(', ')||'-')}</div>
       <div class="meta">exports: ${esc((m.exports||[]).join(', ')||'-')}</div>
     </div>`).join('');
-  }catch(e){ toast('加载模块失败: '+e.message); }
+  }catch(e){ toast('Failed to load modules: '+e.message); }
 }
 $('proj').value = localStorage.getItem('seam_proj') || '';
 $('tok').value = localStorage.getItem('seam_tok') || '';

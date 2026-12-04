@@ -9,11 +9,11 @@ CLI="$REPO_ROOT/.agents/skills/agent-seam/scripts/seam_cli.py"
 OUT="$(python3 "$CLI" inbox --format compact 2>/dev/null || true)"
 if [ -n "$OUT" ]; then
   echo ""
-  echo "==================== [AgentSeam 未读跨模块变更] ===================="
+  echo "==================== [AgentSeam Pending Notices] ===================="
   echo "$OUT"
-  echo "查看详情: python3 .agents/skills/agent-seam/scripts/seam_cli.py show <ID>"
-  echo "网页 AI:  python3 .agents/skills/agent-seam/scripts/seam_cli.py prompt <ID>"
-  echo "======================================================================"
+  echo "Inspect:  python3 .agents/skills/agent-seam/scripts/seam_cli.py show <ID>"
+  echo "Web AI:   python3 .agents/skills/agent-seam/scripts/seam_cli.py prompt <ID>"
+  echo "====================================================================="
   echo ""
 fi
 exit 0

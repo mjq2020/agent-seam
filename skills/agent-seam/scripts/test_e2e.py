@@ -90,6 +90,7 @@ def main() -> int:
                         "server_url": base_url,
                         "default_target_branch": "main",
                         "adapt_budget": {"max_files": 2, "max_lines": 20},
+                        "session_start_max_lines": 10,
                         "module_roots": ["services"],
                         "ignore_paths": [".agents/**", ".githooks/**"],
                         "modules": {},
@@ -172,7 +173,7 @@ def main() -> int:
                 repo,
                 env,
             )
-            assert r.returncode == 2 and "安全拦截" in r.stderr, r.stderr
+            assert r.returncode == 2 and "Security guard blocked" in r.stderr, r.stderr
             print("[PASS] 5. Client-side secret leak guardrail")
 
             # 7. Publish draft + supersede same contract_key (v1 -> v2) + additive silent in inbox
@@ -181,9 +182,9 @@ def main() -> int:
                     sys.executable, str(CLI_PATH), "publish",
                     "--from", "order", "--key", "api:POST:/v1/orders",
                     "--severity", "breaking", "--stage", "draft",
-                    "--summary", "amount 改为 amount_cents",
+                    "--summary", "amount changed to amount_cents",
                     "--before", "amount: float", "--after", "amount_cents: int",
-                    "--action", "在 OrderClient 层做分转换",
+                    "--action", "Convert to cents in OrderClient adapter",
                     "--refs", "services/order/api/create.py:1",
                 ],
                 repo,
@@ -196,9 +197,9 @@ def main() -> int:
                     sys.executable, str(CLI_PATH), "publish",
                     "--from", "order", "--key", "api:POST:/v1/orders",
                     "--severity", "breaking", "--stage", "draft",
-                    "--summary", "POST /v1/orders amount 改为 amount_cents(int)",
-                    "--before", "amount: float (元)", "--after", "amount_cents: int (分)",
-                    "--action", "在 OrderClient 层做分转换",
+                    "--summary", "POST /v1/orders amount changed to amount_cents(int)",
+                    "--before", "amount: float (dollars)", "--after", "amount_cents: int (cents)",
+                    "--action", "Convert to cents in OrderClient adapter",
                 ],
                 repo,
                 env,
@@ -211,7 +212,7 @@ def main() -> int:
                     sys.executable, str(CLI_PATH), "publish",
                     "--from", "order", "--key", "api:GET:/v1/orders/tags",
                     "--severity", "additive", "--stage", "active",
-                    "--summary", "新增可选字段 tags",
+                    "--summary", "Add optional tags field",
                 ],
                 repo,
                 env,
@@ -259,7 +260,7 @@ def main() -> int:
             # 10a: Violate own exports -> blocked!
             (repo / "services" / "billing" / "api" / "bill.py").write_text("def bill_v2(): pass\n", encoding="utf-8")
             r_bad_ack = run_cmd([sys.executable, str(CLI_PATH), "ack", "1", "--module", "billing"], repo, env)
-            assert r_bad_ack.returncode == 3 and "公共边界" in r_bad_ack.stderr, r_bad_ack.stderr
+            assert r_bad_ack.returncode == 3 and "public exports" in r_bad_ack.stderr, r_bad_ack.stderr
             run_cmd(["git", "checkout", "--", "services/billing/api/bill.py"], repo, env)
 
             # 10b: Clean boundary-only edit within budget -> ACK passes and clears inbox!
@@ -276,7 +277,7 @@ def main() -> int:
 
             # 11. Prompt export for ChatGPT/Grok + Dispute + Unregistered dir detection + Rename/Archive
             r_pr = run_cmd([sys.executable, str(CLI_PATH), "prompt", "1", "--no-copy"], repo, env)
-            assert r_pr.returncode == 0 and "防过度改动" in r_pr.stdout, r_pr.stdout
+            assert r_pr.returncode == 0 and "ANTI-OVER-EDITING GUARDRAILS" in r_pr.stdout, r_pr.stdout
 
             r_disp = run_cmd([sys.executable, str(CLI_PATH), "dispute", "2", "--module", "billing", "--reason", "need alignment"], repo, env)
             assert r_disp.returncode == 0 and "[DISPUTED]" in r_disp.stdout, r_disp.stdout
@@ -388,9 +389,14 @@ def main() -> int:
                 env,
                 stdin_text=json.dumps({"cwd": str(repo)}),
             )
-            cap_msg = json.loads(r_ss_cap.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
-            assert "more; run seam_cli.py inbox" in cap_msg, cap_msg
-            print("[PASS] 14. Multi-module ownership & SessionStart top-10 token ceiling")
+            ss_step = json.loads(r_ss_cap.stdout)["injectSteps"][0]["systemMessage"]
+            cap_msg = ss_step["systemMessage"]
+            user_md = ss_step["metadata"]["user_markdown"]
+            assert "Overflow index" in cap_msg and "api:GET:/v1/bulk/" in cap_msg, cap_msg
+            # Verify ALL notices are visible to user via user_markdown (zero hidden notices!)
+            for i in range(12):
+                assert f"bulk breaking change {i}" in user_md, f"Missing notice {i} in user_markdown"
+            print("[PASS] 14. Multi-module ownership & non-hiding SessionStart overflow index + full user_markdown")
 
             # 15. Git worktree support (.git is a file, not a directory)
             wt_dir = tmp / "repo-wt"

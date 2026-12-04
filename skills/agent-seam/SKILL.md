@@ -1,40 +1,45 @@
 ---
 name: agent-seam
 description: >-
-  跨模块接口与契约变更同步 Skill（零依赖、极省 Token）。用于：(1) 代码改动触及公共边界
-  （API、Schema、事件、共享类型、错误码、必填配置、共享资源）需定向通知下游模块；
-  (2) 查看并安全消化其他模块发来的未读变更通知；(3) 首次部署团队共享服务端或新成员一键接入；
-  (4) 项目新增、拆分、重命名或废弃模块。纯模块内部实现改动禁止使用本 Skill。
+  Zero-dependency, low-token cross-module contract sync skill for multi-developer
+  AI coding. Activate when: (1) code edits touch public module boundaries (API,
+  schema, events, shared types, error codes, required config, shared resources)
+  that may affect other modules; (2) reviewing or safely adapting to unread
+  cross-module notices or disputes; (3) deploying the shared server or onboarding
+  a developer; (4) registering, renaming, splitting, or archiving modules. Do NOT
+  activate for purely internal module edits.
 ---
 
-# Agent Seam（跨模块契约同步）
+# Agent Seam (Cross-Module Contract Sync)
 
-本 Skill 通过“边界过滤 + 极简结构化摘要 + 防过度改动护栏”，在多人多模块、异构 AI 工具协作中以**最小 Token 消耗**同步跨模块接口变更。
+Align at module seams while leaving internal implementations untouched. Built for minimal token overhead across multi-developer, multi-agent teams.
 
-## 场景路由（按需加载，平时禁止预读无关手册）
+## Progressive Disclosure Router (Read Only What Matches)
 
-- **首次部署共享服务端 & 初始化项目** → 仅此时阅读 [deploy-server.md](./references/deploy-server.md)
-- **新开发者本机接入（仅需服务器地址与 Token）** → 仅此时阅读 [onboard-dev.md](./references/onboard-dev.md)
-- **新增 / 订阅 / 重命名 / 拆分 / 废弃模块** → 仅此时阅读 [module-evolution.md](./references/module-evolution.md)
-- **字段详细规范与正反例** → 仅拿不准时阅读 [schema-and-examples.md](./references/schema-and-examples.md)
-- **日常发布 / 消费跨模块变更** → 直接按下方流程执行，无需阅读其他手册。
+- **First-time server deployment & repo initialization** -> read [deploy-server.md](./references/deploy-server.md)
+- **New developer local onboarding** -> read [onboard-dev.md](./references/onboard-dev.md)
+- **Adding, subscribing, renaming, splitting, or archiving modules** -> read [module-evolution.md](./references/module-evolution.md)
+- **Field conventions & good/bad examples** -> read [schema-and-examples.md](./references/schema-and-examples.md)
+- **Daily publish / consume / dispute workflow** -> follow the sections below directly; do NOT preload other reference files.
 
-CLI 工具路径位于**本 Skill 所在目录**的 `scripts/seam_cli.py`（项目内安装默认路径为 `.agents/skills/agent-seam/scripts/seam_cli.py`；以下示例记为 `$SEAM_CLI`，零第三方依赖，仅需 Python 3）。
+CLI script location: `scripts/seam_cli.py` inside this skill's directory (default project path: `.agents/skills/agent-seam/scripts/seam_cli.py`; zero third-party dependencies, Python 3 only).
 
 ---
 
-## 一、发布与撤回流程（Producer）
+## 1. Publishing & Retracting Changes (Producer)
 
-### 1. 准入判断（严控噪音）
-- **必须发布（任一满足）**：公共 API 路径/入参/出参/状态码/错误码变更；共享类型/Proto/表结构/MQ 事件变更；影响调用方的隐式行为契约变更（鉴权、幂等、默认值、分页、空值语义、限流）；新增必填环境变量/配置；共用表/Redis Key/Topic 等 `shared_resources` 变更。
-- **严禁发布（直接跳过）**：模块内部重构、私有函数调整、注释/格式/单测调整、不改变对外契约的性能优化或常规内部 Bug 修复。若被 Hook 拦截但确认无外部影响，直接执行：
-  `python3 .agents/skills/agent-seam/scripts/seam_cli.py skip --reason "<简短原因>"`
+### Admission Filter (Strict Noise Control)
+- **MUST publish (any one)**: public API route, request/response field, type, requiredness, HTTP status, or error code changes; shared types/Proto/DB schema/MQ event changes; behavioral contract changes affecting callers (auth, idempotency, defaults, pagination, nullability, rate limits); new required env vars/config; shared DB table/Redis key/topic (`shared_resources`) changes.
+- **NEVER publish (skip directly)**: internal refactors, private helper changes, comments/formatting/unit-test-only edits, behavior-preserving optimizations, or routine internal bug fixes. If a hook flags a boundary file with no external contract impact, mark it skipped:
+  ```bash
+  python3 .agents/skills/agent-seam/scripts/seam_cli.py skip --reason "<brief reason>"
+  ```
 
-### 2. 提炼与发布（硬性字数约束）
-1. 生成稳定的 `contract_key`（格式 `<type>:<identifier>`，如 `api:POST:/v1/orders`、`event:order.created`、`schema:orders.amount`），同一分支重复修改会自动覆写旧版本，不产生重复通知。
-2. 保持极简：`summary` <= 60 字，`before`/`after`/`action` 各 <= 120 字，**严禁贴大段代码或敏感密钥**，只给 `file:line` 引用。
-3. 尚未合入主分支时必须设 `--stage draft`；已合入或准备立即合入共享主干设 `--stage active`。
-4. **人工确认门禁**：`breaking` 或 `behavior` 级别发布前，先向用户展示 5 行预览（Key、级别/阶段、影响模块、Before->After、建议动作），经用户确认后再执行：
+### Publish Procedure (Hard Token Budget)
+1. Choose a stable `contract_key` (`<type>:<identifier>`, e.g., `api:POST:/v1/orders`, `event:order.created`, `schema:orders.amount`) so repeated edits on the same branch automatically supersede the previous version without spam.
+2. Keep payloads ultra-compact: `summary` <= 60 chars, `before`/`after`/`action` <= 120 chars each. **Never paste raw code blocks or secrets** — cite `file:line` references only.
+3. Set `--stage draft` while changes remain unmerged on a feature branch; set `--stage active` once merged (or immediately merging) to the shared target branch.
+4. **Human Confirmation Gate**: before publishing `breaking` or `behavior` notices, show a 5-line preview (Key, Severity/Stage, Affected Modules, Before -> After, Required Action) and wait for explicit developer confirmation:
    ```bash
    python3 .agents/skills/agent-seam/scripts/seam_cli.py publish \
      --from <my_module> --key "<contract_key>" \
@@ -43,51 +48,51 @@ CLI 工具路径位于**本 Skill 所在目录**的 `scripts/seam_cli.py`（项�
      --summary "..." --before "..." --after "..." --action "..." \
      --refs "path/to/file:line"
    ```
-   *(目标模块会自动按服务端订阅关系路由，仅需额外通知未订阅模块时才传 `--to mod1,mod2`；若本人负责多个模块且省略 `--from`，CLI 会自动根据 `git diff` 推断来源模块。)*
+   *(Subscribers are routed automatically by the server; pass `--to mod1,mod2` only to notify extra unsubscribed modules. Multi-module owners may omit `--from` to auto-infer from `git diff`.)*
 
-### 3. 撤回已放弃的变更 & 处理下游争议
-- **方案取消/PR 关闭**：立即撤回已发布的 `draft`（或作废通知），避免下游持续看到死预告：
+### Retracting Abandoned Changes & Handling Downstream Disputes
+- **Cancelled approach / closed PR**: retract the notice immediately so consumers stop seeing stale drafts:
   ```bash
-  python3 .agents/skills/agent-seam/scripts/seam_cli.py retract <id> --reason "方案取消"
+  python3 .agents/skills/agent-seam/scripts/seam_cli.py retract <id> --reason "approach abandoned"
   ```
-- **收到 `[DISPUTED-BY:<mod>]`**：说明下游对你的变更提出异议，先 `show <id>` 查看冲突原因并与对方人工对齐，再决定更新契约（重新 `publish` 同 `contract_key`）或 `retract`。
+- **Seeing `[DISPUTED-BY:<mod>]` in inbox**: a downstream consumer objected to your contract change. Run `show <id>` to read their reason, align with them, and either update the contract (re-publish with the same `contract_key`) or `retract`.
 
 ---
 
-## 二、消费变更流程（Consumer）
+## 2. Consuming Notices (Consumer)
 
-1. **查看 L1 极简摘要**（若 `SessionStart` Hook 已注入则跳过此步；多模块负责人默认自动汇总全部名下模块）：
+1. **Check L1 compact digest** (skip if already injected by `SessionStart` hook; multi-module owners automatically see all owned modules):
    ```bash
    python3 .agents/skills/agent-seam/scripts/seam_cli.py inbox --format compact
    ```
-2. **按需拉取 L2 详情**（只拉与当前任务相关的 ID，不要一口气全拉）：
+2. **Pull L2 details on demand** (fetch ONLY IDs relevant to the current task):
    ```bash
    python3 .agents/skills/agent-seam/scripts/seam_cli.py show <id>
    ```
-   *(若 CLI 输出 `[WARNING]` 提示上游 commit 尚未合入本地分支，必须先提醒用户 `git pull`，严禁盲改。)*
-3. **执行下方“防过度改动铁律”完成适配并验证测试**。
-4. **提交 ACK（内置 Diff 预算与越界校验）**：
+   *(If the CLI prints a `[WARNING]` that the upstream commit is not yet in your local branch, tell the user to `git pull` first; never adapt blindly.)*
+3. **Follow the Anti-Over-Editing Guardrails below** to adapt and verify tests.
+4. **Acknowledge adaptation (runs built-in Diff Budget Guardrail)**:
    ```bash
-   python3 .agents/skills/agent-seam/scripts/seam_cli.py ack <id> --note "已在边界层完成适配"
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py ack <id> --note "adapted at client boundary"
    ```
-   *(网页版 ChatGPT/Grok 协作用户可执行 `seam_cli.py prompt <id>` 生成带护栏的极简 Prompt。)*
+   *(For web-based ChatGPT / Grok workflows, run `seam_cli.py prompt <id>` to export a compact guarded prompt.)*
 
 ---
 
-## 三、消费端防过度改动铁律（禁止违背）
+## 3. Consumer Anti-Over-Editing Guardrails (Mandatory)
 
-1. **Draft 只读禁改**：`stage=draft` 仅为风险预告，**严禁据此修改任何代码**。
-2. **先评估、后授权、再动手**：拉取详情后，先只读扫描调用点并向用户输出《适配评估单》（涉及文件/函数、预计行数、边界层策略、明确不改的 Out-of-Scope），**未经用户明确确认严禁编辑任何文件**。
-3. **优先防腐层 / 边界适配**：优先在 Client / Adapter / DTO Mapper 层完成字段或协议转换，**严禁将上游改名扩散重构到模块内部核心业务代码**。
-4. **单次改动红线**：单条通知适配默认不得超过 `5 文件 / 100 行`，严禁修改本模块 `paths` 之外的文件，**严禁顺手修改本模块对外公共接口 `exports`（防止 A→B→C 级联雪崩）**。
-5. **超限或冲突即熔断（Dispute）**：若无法在红线内安全适配、改动代价过大或存在业务设计分歧，**立即停止编码**，向用户说明冲突点并建议执行：
+1. **Draft Is Read-Only**: `stage=draft` notices are heads-up awareness only. **Never edit any code** for a draft notice.
+2. **Triage First, Approve Second, Edit Last**: after reading notice details, perform read-only impact analysis and present a concise **Impact & Modification Budget Table** (files, functions, estimated lines, boundary strategy, explicit Out-of-Scope). **Do NOT edit any file until the developer approves.**
+3. **Boundary / Adapter-Layer Priority**: convert fields or protocols at the Client / Adapter / DTO Mapper layer. **Never ripple upstream renames into internal domain code** unless explicitly requested.
+4. **Hard Edit Budget & Anti-Cascade Rule**: keep each adaptation within the configured budget (default `<= 5 files / <= 100 lines`), strictly inside the current module's `paths`, and **never alter this module's own public `exports`** during an adaptation (prevents A -> B -> C cascade ripples).
+5. **Escalate via Dispute**: if safe adaptation exceeds budget or conflicts with business logic, **stop editing immediately** and propose filing a dispute:
    ```bash
-   python3 .agents/skills/agent-seam/scripts/seam_cli.py dispute <id> --reason "<冲突与代价说明>"
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py dispute <id> --reason "<conflict and cost summary>"
    ```
-6. **脏工作区隔离**：若当前工作区存在未提交的其他功能改动，提醒用户先提交/stash，避免将同步适配混入正在开发的需求 diff。
+6. **Clean Workspace Isolation**: if the working tree has unrelated uncommitted feature work, ask the developer to commit or stash first so contract adaptation stays in a clean, reviewable diff.
 
 ---
 
-## 四、新增隐式依赖提醒
+## 4. Implicit New Dependency Detection
 
-开发过程中若发现当前模块首次引入了其他模块的接口/Client/Proto 调用，且该上游尚未写入本模块 `.seam-module.json` 的 `depends_on`，提醒用户确认后按 [module-evolution.md](./references/module-evolution.md) 更新订阅。
+When a module introduces its first import or call to another module's API/Client/Proto that is not yet listed in its `.seam-module.json` `depends_on`, prompt the developer to update subscriptions using [module-evolution.md](./references/module-evolution.md).

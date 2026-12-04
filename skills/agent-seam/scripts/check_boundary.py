@@ -5,8 +5,12 @@ Boundary Detector & Lifecycle Hook Adapter for Agent Seam.
 Modes:
   --mode check-diff        Check git diff for unhandled public boundary (exports), shared resources,
                            or unregistered new module directories. Exit 0 if clean/handled, 2 if action needed.
-  --mode agy-session-start Antigravity SessionStart hook: injects top-10 compact unread/disputed digest (0 tokens if none).
-  --mode agy-stop          Antigravity Stop hook: asks agent to evaluate agent-seam ONCE per session when unhandled boundary touched.
+  --mode agy-session-start Antigravity SessionStart hook: injects unread/disputed digest (0 tokens if none).
+                           Never hides notices: displays full 1-line summaries up to session_start_max_lines
+                           (default 20, 0 = unlimited), and compresses any overflow into a dense ID+key index
+                           while rendering the full list for the user via metadata.user_markdown.
+  --mode agy-stop          Antigravity Stop hook: prompts agent to evaluate agent-seam ONCE per session when
+                           unhandled public boundary changes exist.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent))
 import seam_cli  # noqa: E402
 
-SESSION_START_MAX_LINES = 10
+DEFAULT_SESSION_START_MAX_LINES = 20
 
 
 def get_changed_files(repo_root: Path, git_range: str = "") -> list[str]:
@@ -137,16 +141,16 @@ def mode_check_diff(repo_root: Path, git_range: str, as_json: bool) -> int:
         return 0
     if not as_json:
         if res["touched_exports"]:
-            print("[AgentSeam] 检测到以下模块的公共边界 (exports) 发生未处理改动:")
+            print("[AgentSeam] Detected unhandled changes in public boundary (exports):")
             for m, flist in res["touched_exports"].items():
                 print(f"  - {m}: {', '.join(flist[:5])}" + (f" (+{len(flist)-5} more)" if len(flist) > 5 else ""))
         if res["matched_shared"]:
-            print("[AgentSeam] 检测到 diff 命中共享资源声明 (shared_resources):")
+            print("[AgentSeam] Detected diff matching shared_resources declarations:")
             for m, rlist in res["matched_shared"].items():
                 print(f"  - {m}: {', '.join(rlist)}")
         if res["unregistered_dirs"]:
-            print(f"[AgentSeam] 检测到未注册的新模块目录: {', '.join(res['unregistered_dirs'])}")
-        print("请运行 `seam_cli.py publish` 发布跨模块变更，或确认无外部影响后运行 `seam_cli.py skip --reason \"...\"`。")
+            print(f"[AgentSeam] Detected unregistered new module directories: {', '.join(res['unregistered_dirs'])}")
+        print('Run `seam_cli.py publish` to notify consumers, or `seam_cli.py skip --reason "..."` if no external impact.')
     return 2
 
 
@@ -173,8 +177,32 @@ def resolve_hook_repo_root(payload: dict[str, Any], cli_cwd: str) -> Path:
     return seam_cli.find_repo_root()
 
 
+def format_notice_line(n: dict[str, Any]) -> str:
+    if n.get("_disputed_by"):
+        by = n["_disputed_by"]
+        reason = n.get("_dispute_note", "")
+        reason_s = f" (reason: {reason})" if reason else ""
+        return f"[#{n['id']}][DISPUTED-BY:{by}][{n['from_module']}->{by}] {n['summary']}{reason_s}"
+    sev = str(n.get("severity", "")).upper()
+    stg = str(n.get("stage", "")).upper()
+    st = str(n.get("_inbox_status", "unread"))
+    st_tag = f"[{st.upper()}]" if st != "unread" else ""
+    to_mod = n.get("_inbox_module", ",".join(n.get("to_modules") or []))
+    return (
+        f"[#{n['id']}][{sev}][{stg}]{st_tag}[{n['from_module']}->{to_mod}] "
+        f"{n['summary']} (key: {n['contract_key']}, v{n.get('version', 1)})"
+    )
+
+
+def format_dense_overflow_entry(n: dict[str, Any]) -> str:
+    if n.get("_disputed_by"):
+        return f"#{n['id']}[DISPUTED:{n['from_module']}->{n['_disputed_by']} {n['contract_key']}]"
+    to_mod = n.get("_inbox_module", ",".join(n.get("to_modules") or []))
+    return f"#{n['id']}[{n['from_module']}->{to_mod} {n['contract_key']}]"
+
+
 def mode_agy_session_start(cli_cwd: str) -> int:
-    """Fail-open SessionStart hook: 0 tokens if offline or 0 unread; hard-capped at top 10 lines."""
+    """Fail-open SessionStart hook: 0 tokens if offline or 0 unread; never hides overflow notices."""
     payload = read_hook_stdin()
     repo_root = resolve_hook_repo_root(payload, cli_cwd)
     cfg = seam_cli.resolve_runtime_config(repo_root)
@@ -183,8 +211,9 @@ def mode_agy_session_start(cli_cwd: str) -> int:
     # If project has agent-seam configured (.agents/modules.json), but user hasn't run init yet:
     if topo.get("project") and topo.get("server_url") and (not cfg.get("token") or not cfg.get("modules")):
         msg = (
-            "[AgentSeam] 本项目已启用跨模块契约同步，但本机尚未初始化。"
-            "如需接入，请激活 `agent-seam` Skill 按 onboard-dev 流程完成 15 秒配置。"
+            "[AgentSeam] This project uses Agent Seam for cross-module contract sync, "
+            "but your machine is not initialized yet. Activate the `agent-seam` skill "
+            "and follow `references/onboard-dev.md` for 15-second setup."
         )
         print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}, ensure_ascii=False))
         return 0
@@ -195,32 +224,59 @@ def mode_agy_session_start(cli_cwd: str) -> int:
 
     mod_csv = ",".join(cfg["modules"])
     try:
-        qs = urllib.parse.urlencode({"module": mod_csv, "format": "compact"})
-        compact = seam_cli.api_request(cfg, "GET", f"/v1/notices/inbox?{qs}", timeout=2.0, expect_text=True).strip()
+        qs = urllib.parse.urlencode({"module": mod_csv, "format": "json"})
+        data = seam_cli.api_request(cfg, "GET", f"/v1/notices/inbox?{qs}", timeout=2.0)
     except Exception:
         # Fail-open: never block session start if server is unreachable
         print("{}")
         return 0
 
-    if not compact:
+    notices: list[dict[str, Any]] = data.get("notices") or []
+    if not notices:
         print("{}")
         return 0
 
-    lines = [ln for ln in compact.splitlines() if ln.strip()]
-    total = len(lines)
-    if total > SESSION_START_MAX_LINES:
-        shown = lines[:SESSION_START_MAX_LINES]
-        shown.append(f"(+{total - SESSION_START_MAX_LINES} more; run seam_cli.py inbox to view all)")
-        digest = "\n".join(shown)
+    max_lines = int(topo.get("session_start_max_lines", DEFAULT_SESSION_START_MAX_LINES))
+    full_lines = [format_notice_line(n) for n in notices]
+    total = len(notices)
+
+    if max_lines > 0 and total > max_lines:
+        shown = full_lines[:max_lines]
+        overflow = [format_dense_overflow_entry(n) for n in notices[max_lines:]]
+        shown.append(
+            f"Overflow index ({len(overflow)} more — run `seam_cli.py show <id>` or `inbox` for full summary): "
+            + ", ".join(overflow)
+        )
+        model_digest = "\n".join(shown)
     else:
-        digest = "\n".join(lines)
+        model_digest = "\n".join(full_lines)
 
     msg = (
-        f"[AgentSeam] 模块 '{mod_csv}' 有 {total} 条待关注跨模块摘要（仅在与当前任务相关时激活 agent-seam 拉取详情；"
-        "严格遵守只读评估→人工确认→最小边界适配护栏）：\n"
-        f"{digest}"
+        f"[AgentSeam] {total} pending cross-module notice(s) for '{mod_csv}' "
+        "(activate `agent-seam` to inspect details only if relevant to the current task; "
+        "always follow Read-Only Triage -> User Approval -> Minimal Boundary Adaptation):\n"
+        f"{model_digest}"
     )
-    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}, ensure_ascii=False))
+
+    # Provide full untruncated list to the user UI via metadata.user_markdown (0 extra model tokens)
+    user_md = f"**[AgentSeam] {total} pending cross-module notice(s) for `{mod_csv}`**\n" + "\n".join(
+        f"- `{ln}`" for ln in full_lines
+    )
+    print(
+        json.dumps(
+            {
+                "injectSteps": [
+                    {
+                        "systemMessage": {
+                            "systemMessage": msg,
+                            "metadata": {"user_markdown": user_md},
+                        }
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 
@@ -259,22 +315,22 @@ def mode_agy_stop(cli_cwd: str) -> int:
     parts: list[str] = []
     if res["touched_exports"]:
         mods = ", ".join(f"{m}({len(fs)} files)" for m, fs in res["touched_exports"].items())
-        parts.append(f"公共边界改动: {mods}")
+        parts.append(f"public exports changed: {mods}")
     if res["matched_shared"]:
         smods = ", ".join(f"{m}({','.join(rs)})" for m, rs in res["matched_shared"].items())
-        parts.append(f"命中共享资源: {smods}")
+        parts.append(f"shared_resources matched: {smods}")
     if res["unregistered_dirs"]:
-        parts.append(f"发现未注册新模块目录: {', '.join(res['unregistered_dirs'])}")
+        parts.append(f"unregistered new module dir(s): {', '.join(res['unregistered_dirs'])}")
 
     if not parts:
         print("{}")
         return 0
 
     reason = (
-        "[AgentSeam 边界检查] 检测到工作区存在未处理的跨模块边界改动（"
-        + "；".join(parts)
-        + "）。请激活 `agent-seam` Skill 评估：若会影响其他模块，向用户展示 5 行预览确认后发布；"
-        "若确认不影响外部模块，执行 `seam_cli.py skip --reason \"...\"` 标记后结束。"
+        "[AgentSeam Boundary Check] Unhandled cross-module boundary changes detected ("
+        + "; ".join(parts)
+        + "). Activate the `agent-seam` skill to evaluate: if other modules are affected, show a 5-line preview "
+        "for user confirmation before publishing; if no external impact, run `seam_cli.py skip --reason \"...\"`."
     )
     print(json.dumps({"decision": "continue", "reason": reason}, ensure_ascii=False))
     return 0

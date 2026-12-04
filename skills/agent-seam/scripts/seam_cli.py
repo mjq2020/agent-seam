@@ -83,13 +83,14 @@ def load_project_topology(repo_root: Path) -> dict[str, Any]:
         "server_url": "",
         "default_target_branch": "main",
         "adapt_budget": dict(DEFAULT_BUDGET),
+        "session_start_max_lines": 20,
         "module_roots": [],
         "ignore_paths": [".agents/**", ".githooks/**", ".github/**", "docs/**", "README*"],
         "modules": {},
     }
     if root_cfg_path.exists():
         raw = json.loads(root_cfg_path.read_text(encoding="utf-8"))
-        for k in ("project", "server_url", "default_target_branch", "module_roots", "ignore_paths"):
+        for k in ("project", "server_url", "default_target_branch", "session_start_max_lines", "module_roots", "ignore_paths"):
             if k in raw:
                 topo[k] = raw[k]
         if isinstance(raw.get("adapt_budget"), dict):
@@ -245,9 +246,9 @@ def api_request(
     expect_text: bool = False,
 ) -> Any:
     if not cfg.get("server_url"):
-        raise RuntimeError("未配置 server_url，请先运行 `seam_cli.py init` 或检查 `.agents/modules.json`。")
+        raise RuntimeError("Missing server_url. Run `seam_cli.py init` or check `.agents/modules.json`.")
     if not cfg.get("project") or not cfg.get("token"):
-        raise RuntimeError("未配置 project 或 token，请先运行 `seam_cli.py init`。")
+        raise RuntimeError("Missing project or token. Run `seam_cli.py init`.")
     url = f"{cfg['server_url']}{path}"
     headers = {
         "X-Project": cfg["project"],
@@ -272,7 +273,7 @@ def api_request(
             err_msg = err_body
         raise RuntimeError(f"HTTP {e.code}: {err_msg}") from None
     except urllib.error.URLError as e:
-        raise RuntimeError(f"无法连接共享服务 {cfg['server_url']}: {e.reason}") from None
+        raise RuntimeError(f"Cannot reach Agent Seam server {cfg['server_url']}: {e.reason}") from None
 
 
 def check_secrets(texts: list[str]) -> list[str]:
@@ -452,14 +453,14 @@ def inspect_adaptation_diff(repo_root: Path, topo: dict[str, Any], module: str) 
 
     violations: list[str] = []
     if len(files) > max_files:
-        violations.append(f"改动文件数超限: {len(files)} > {max_files}")
+        violations.append(f"Changed file count exceeds budget: {len(files)} > {max_files}")
     if total_lines > max_lines:
-        violations.append(f"改动行数超限: {total_lines} > {max_lines}")
+        violations.append(f"Changed line count exceeds budget: {total_lines} > {max_lines}")
     if out_of_module:
-        violations.append(f"修改了本模块 ({module}) 范围之外的文件: {', '.join(out_of_module)}")
+        violations.append(f"Modified files outside module '{module}' paths: {', '.join(out_of_module)}")
     if touched_own_exports:
         violations.append(
-            f"在适配他人通知时修改了本模块对外公共边界 (防级联雪崩): {', '.join(touched_own_exports)}"
+            f"Modified own public exports during consumer adaptation (anti-cascade guard): {', '.join(touched_own_exports)}"
         )
 
     return {
@@ -505,7 +506,7 @@ def cmd_init(args: argparse.Namespace, repo_root: Path) -> int:
             module = input(f"Your module(s), comma-separated for multiple{hint}: ").strip()
 
     if not project or not server_url or not token:
-        print("错误: project、server_url 和 token 均不能为空。", file=sys.stderr)
+        print("Error: project, server_url, and token are all required.", file=sys.stderr)
         return 1
 
     modules = parse_modules_list(module)
@@ -518,21 +519,21 @@ def cmd_init(args: argparse.Namespace, repo_root: Path) -> int:
     }
     ucfg["default_project"] = project
     save_user_config(ucfg)
-    print(f"已保存本机配置到 {USER_CONFIG_PATH} (project={project}, modules={','.join(modules) or '-'})")
+    print(f"Saved local config to {USER_CONFIG_PATH} (project={project}, modules={','.join(modules) or '-'})")
 
     # Optionally configure git hooksPath if .githooks exists
     if args.install_hooks and (repo_root / ".githooks").is_dir():
         rc, _ = run_git(["config", "core.hooksPath", ".githooks"], repo_root)
         if rc == 0:
-            print("已自动启用仓库通用 Git Hooks: core.hooksPath=.githooks")
+            print("Enabled universal repository Git hooks: core.hooksPath=.githooks")
 
     # Test connection
     cfg = resolve_runtime_config(repo_root, args)
     try:
         res = api_request(cfg, "GET", "/v1/ping", timeout=5.0)
-        print(f"服务端连通性验证成功: {cfg['server_url']} (v{res.get('version')}, project={res.get('project')})")
+        print(f"Server connectivity verified: {cfg['server_url']} (v{res.get('version')}, project={res.get('project')})")
     except Exception as e:
-        print(f"警告: 配置已保存，但连接服务端失败: {e}", file=sys.stderr)
+        print(f"Warning: config saved, but server ping failed: {e}", file=sys.stderr)
         return 2
     return 0
 
@@ -554,7 +555,7 @@ def cmd_publish(args: argparse.Namespace, repo_root: Path) -> int:
         _, commit_sha = run_git(["rev-parse", "--short", "HEAD"], repo_root)
         from_mod = args.from_module or infer_from_module_from_diff(repo_root, cfg["topology"], cfg["modules"])
         if not from_mod:
-            raise RuntimeError("请指定 --from 模块名，或在 init 中配置默认模块。")
+            raise RuntimeError("Specify --from <module> or configure default module(s) via `seam_cli.py init`.")
         to_mods = [m.strip() for m in (args.to or "").split(",") if m.strip()]
         refs = [r.strip() for r in (args.refs or "").split(",") if r.strip()]
         payload = {
@@ -585,7 +586,7 @@ def cmd_publish(args: argparse.Namespace, repo_root: Path) -> int:
         ]
     )
     if secret_hits:
-        print(f"安全拦截: 检测到疑似敏感信息 ({', '.join(secret_hits)})，已拒绝发布！请脱敏后重试。", file=sys.stderr)
+        print(f"Security guard blocked publish: suspected secrets detected ({', '.join(secret_hits)}). Redact and retry.", file=sys.stderr)
         return 2
 
     res = api_request(cfg, "POST", "/v1/notices", body=payload)
@@ -594,7 +595,7 @@ def cmd_publish(args: argparse.Namespace, repo_root: Path) -> int:
     print(
         f"[{res['action'].upper()}] #{n['id']} (v{n['version']}) "
         f"[{n['severity'].upper()}][{n['stage'].upper()}] "
-        f"{n['from_module']} -> {', '.join(n['to_modules']) or '(无订阅方)'}: {n['summary']}"
+        f"{n['from_module']} -> {', '.join(n['to_modules']) or '(no subscribers)'}: {n['summary']}"
     )
     return 0
 
@@ -603,7 +604,7 @@ def cmd_inbox(args: argparse.Namespace, repo_root: Path) -> int:
     cfg = resolve_runtime_config(repo_root, args)
     mods = parse_modules_list(args.module) if args.module else cfg["modules"]
     if not mods:
-        raise RuntimeError("请指定 --module 或先运行 `seam_cli.py init` 绑定默认模块。")
+        raise RuntimeError("Specify --module or configure module(s) via `seam_cli.py init`.")
     q: dict[str, str] = {
         "module": ",".join(mods),
         "format": args.format,
@@ -631,7 +632,7 @@ def cmd_show(args: argparse.Namespace, repo_root: Path) -> int:
     # Local safety checks
     warnings: list[str] = []
     if n["stage"] == "draft":
-        warnings.append("READ-ONLY 预告 (stage=draft): 严禁据此修改任何代码，仅作风险知会！")
+        warnings.append("READ-ONLY heads-up (stage=draft): Do NOT modify any code based on this draft notice.")
     elif n.get("commit_sha"):
         # Only run git ancestor check when producer module lives in the same local repository (skip in multi-repo setups)
         same_repo = n["from_module"] in (cfg["topology"].get("modules") or {})
@@ -639,11 +640,11 @@ def cmd_show(args: argparse.Namespace, repo_root: Path) -> int:
             rc, _ = run_git(["merge-base", "--is-ancestor", n["commit_sha"], "HEAD"], repo_root)
             if rc != 0:
                 warnings.append(
-                    f"上游提交 {n['commit_sha']} 尚未合入当前本地分支！请先 git pull/merge 后再适配，严禁凭空盲改。"
+                    f"Upstream commit {n['commit_sha']} is not yet in your local branch. Run git pull/merge before adapting."
                 )
     _, st_out = run_git(["status", "--porcelain"], repo_root)
     if st_out.strip():
-        warnings.append("当前 Git 工作区存在未提交改动，建议先提交/stash 后再执行独立适配提交。")
+        warnings.append("Working tree has uncommitted changes; commit or stash first to keep adaptation isolated.")
 
     if args.json:
         n["_local_warnings"] = warnings
@@ -671,7 +672,7 @@ def cmd_ack(args: argparse.Namespace, repo_root: Path) -> int:
     cfg = resolve_runtime_config(repo_root, args)
     mod = args.module or cfg["module"]
     if not mod:
-        raise RuntimeError("请指定 --module 或先运行 `seam_cli.py init`。")
+        raise RuntimeError("Specify --module or run `seam_cli.py init`.")
 
     if not args.no_diff_check:
         report = inspect_adaptation_diff(repo_root, cfg["topology"], mod)
@@ -681,16 +682,16 @@ def cmd_ack(args: argparse.Namespace, repo_root: Path) -> int:
         )
         filtered_violations = []
         for v in report["violations"]:
-            if args.allow_cross_module and "范围之外" in v:
+            if args.allow_cross_module and "outside module" in v:
                 continue
-            if args.allow_export_change and "公共边界" in v:
+            if args.allow_export_change and "public exports" in v:
                 continue
             filtered_violations.append(v)
         if filtered_violations and not args.force:
-            print("护栏拦截: 检测到潜在过度改动，已阻止自动 ACK：", file=sys.stderr)
+            print("Guardrail blocked ACK due to potential over-editing:", file=sys.stderr)
             for v in filtered_violations:
                 print(f"  - {v}", file=sys.stderr)
-            print("请缩小改动范围，或经开发者明确审查确认后加 `--force` 重试。", file=sys.stderr)
+            print("Reduce edit scope, or re-run with `--force` after explicit developer review.", file=sys.stderr)
             return 3
 
     _, head_sha = run_git(["rev-parse", "--short", "HEAD"], repo_root)
@@ -702,7 +703,7 @@ def cmd_ack(args: argparse.Namespace, repo_root: Path) -> int:
         "author": cfg["author"],
     }
     res = api_request(cfg, "POST", f"/v1/notices/{args.notice_id}/ack", body=payload)
-    print(f"[ACKED] Notice #{args.notice_id} 已标记为 acked (module={mod}, archived={res['notice']['archived']})")
+    print(f"[ACKED] Notice #{args.notice_id} marked acked (module={mod}, archived={res['notice']['archived']})")
     return 0
 
 
@@ -710,7 +711,7 @@ def cmd_dispute(args: argparse.Namespace, repo_root: Path) -> int:
     cfg = resolve_runtime_config(repo_root, args)
     mod = args.module or cfg["module"]
     if not mod:
-        raise RuntimeError("请指定 --module。")
+        raise RuntimeError("Specify --module.")
     payload = {
         "module": mod,
         "target_branch": args.target_branch or cfg["topology"].get("default_target_branch", "main"),
@@ -718,7 +719,7 @@ def cmd_dispute(args: argparse.Namespace, repo_root: Path) -> int:
         "author": cfg["author"],
     }
     api_request(cfg, "POST", f"/v1/notices/{args.notice_id}/dispute", body=payload)
-    print(f"[DISPUTED] Notice #{args.notice_id} 已标记为争议状态，等待双方人工对齐 (reason: {args.reason})")
+    print(f"[DISPUTED] Notice #{args.notice_id} marked disputed for human alignment (reason: {args.reason})")
     return 0
 
 
@@ -726,7 +727,7 @@ def cmd_ignore(args: argparse.Namespace, repo_root: Path) -> int:
     cfg = resolve_runtime_config(repo_root, args)
     mod = args.module or cfg["module"]
     if not mod:
-        raise RuntimeError("请指定 --module。")
+        raise RuntimeError("Specify --module.")
     payload = {
         "module": mod,
         "target_branch": args.target_branch or cfg["topology"].get("default_target_branch", "main"),
@@ -734,7 +735,7 @@ def cmd_ignore(args: argparse.Namespace, repo_root: Path) -> int:
         "author": cfg["author"],
     }
     api_request(cfg, "POST", f"/v1/notices/{args.notice_id}/ignore", body=payload)
-    print(f"[IGNORED] Notice #{args.notice_id} 已标记为忽略 (module={mod})")
+    print(f"[IGNORED] Notice #{args.notice_id} marked ignored (module={mod})")
     return 0
 
 
@@ -745,7 +746,7 @@ def cmd_retract(args: argparse.Namespace, repo_root: Path) -> int:
         "author": cfg["author"],
     }
     api_request(cfg, "POST", f"/v1/notices/{args.notice_id}/retract", body=payload)
-    print(f"[RETRACTED] Notice #{args.notice_id} 已撤回并归档 (reason: {payload['reason']})")
+    print(f"[RETRACTED] Notice #{args.notice_id} retracted and archived (reason: {payload['reason']})")
     return 0
 
 
@@ -762,7 +763,7 @@ def cmd_promote(args: argparse.Namespace, repo_root: Path) -> int:
     else:
         payload["branch"] = args.branch or branch
     res = api_request(cfg, "POST", "/v1/notices/promote", body=payload)
-    print(f"[PROMOTED] 已升级 {res.get('promoted_count', 0)} 条通知为 active")
+    print(f"[PROMOTED] Promoted {res.get('promoted_count', 0)} notice(s) to active")
     return 0
 
 
@@ -788,7 +789,7 @@ def cmd_history(args: argparse.Namespace, repo_root: Path) -> int:
             f"[{n['from_module']}->{','.join(n['to_modules'])}] {n['summary']} ({n['updated_at']})"
         )
     if not res.get("notices"):
-        print("(无匹配记录)")
+        print("(no matching notices)")
     return 0
 
 
@@ -799,37 +800,37 @@ def cmd_prompt(args: argparse.Namespace, repo_root: Path) -> int:
     n = res["notice"]
     budget = cfg["topology"].get("adapt_budget") or DEFAULT_BUDGET
     guard_line = (
-        "1. 本通知为 DRAFT 预告，严禁修改任何代码，只输出风险评估。"
+        "1. DRAFT notice (READ-ONLY): Do NOT edit any code; output risk analysis only."
         if n["stage"] == "draft"
-        else "1. 先只读分析，输出《适配评估单》（涉及文件、函数、预计行数、Out-of-Scope），待我确认后再给补丁。"
+        else "1. Read-only triage first: output an Impact & Modification Budget table (files, functions, estimated lines, Out-of-Scope) and wait for my approval before proposing edits."
     )
     prompt_text = "\n".join(
         [
             f"[Agent Seam #{n['id']} | {n['severity'].upper()} | {n['stage'].upper()}]",
-            f"上游模块: {n['from_module']} | Key: {n['contract_key']} | Commit: {n['commit_sha'] or '-'}",
-            f"摘要: {n['summary']}",
+            f"Producer: {n['from_module']} | Key: {n['contract_key']} | Commit: {n['commit_sha'] or '-'}",
+            f"Summary: {n['summary']}",
             f"Before: {n['before'] or '-'}",
             f"After: {n['after'] or '-'}",
-            f"建议动作: {n['action_required'] or '-'}",
-            f"引用: {', '.join(n['refs']) or '-'}",
+            f"Action: {n['action_required'] or '-'}",
+            f"Refs: {', '.join(n['refs']) or '-'}",
             "",
-            "【强制约束 - 防过度改动】",
+            "[MANDATORY ANTI-OVER-EDITING GUARDRAILS]",
             guard_line,
-            "2. 优先在 Client/Adapter/DTO 边界层做转换，严禁将上游字段改名扩散重构到内部业务逻辑。",
-            f"3. 单次改动严格控制在最小范围（<={budget['max_files']} 文件 / <={budget['max_lines']} 行），不得顺手修改本模块对外公共接口。",
-            "4. 若适配代价过高或逻辑冲突，禁止硬改，请直接指出冲突点供我发起 dispute。",
+            "2. Prioritize Client/Adapter/DTO boundary conversion; do NOT ripple renames into internal domain logic.",
+            f"3. Keep edits within budget (<={budget['max_files']} files / <={budget['max_lines']} lines) and do NOT modify this module's own public exports.",
+            "4. If adaptation is too costly or conflicts with business logic, do NOT force workarounds; explain the conflict so I can file a dispute.",
         ]
     )
     copied = copy_to_clipboard(prompt_text) if not args.no_copy else False
     print(prompt_text)
     if copied:
-        print("\n(已自动复制到剪贴板，可直接粘贴给 ChatGPT / Grok)", file=sys.stderr)
+        print("\n(Copied to clipboard — paste directly into ChatGPT / Grok)", file=sys.stderr)
     return 0
 
 
 def cmd_skip(args: argparse.Namespace, repo_root: Path) -> int:
     record_local_marker(repo_root, "skipped", args.reason or "no external contract impact")
-    print(f"[SKIPPED] 已为当前 diff 记录免通知标记 ({args.reason or 'no external contract impact'})")
+    print(f"[SKIPPED] Recorded no-impact marker for current diff ({args.reason or 'no external contract impact'})")
     return 0
 
 
@@ -849,16 +850,16 @@ def cmd_module(args: argparse.Namespace, repo_root: Path) -> int:
                 f"subscribers=[{', '.join(m['subscribers'])}]"
             )
         if not res.get("modules"):
-            print("(服务端暂无已注册模块，请运行 `seam_cli.py module sync`)")
+            print("(No registered modules on server yet; run `seam_cli.py module sync`)")
         return 0
 
     if args.mod_action == "sync":
         mods = list(topo.get("modules", {}).values())
         if not mods:
-            print("警告: 仓库中未发现任何模块定义（.agents/modules.json 或 .seam-module.json）。", file=sys.stderr)
+            print("Warning: no module definitions found (.agents/modules.json or .seam-module.json).", file=sys.stderr)
             return 1
         res = api_request(cfg, "POST", "/v1/modules/sync", body={"modules": mods})
-        print(f"[SYNCED] 已同步 {len(res.get('synced', []))} 个模块拓扑到服务端: {', '.join(res.get('synced', []))}")
+        print(f"[SYNCED] Synced {len(res.get('synced', []))} module(s) to server: {', '.join(res.get('synced', []))}")
         return 0
 
     if args.mod_action == "register":
@@ -876,11 +877,11 @@ def cmd_module(args: argparse.Namespace, repo_root: Path) -> int:
             "shared_resources": shared,
         }
         manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"已写入模块声明: {manifest_path.relative_to(repo_root)}")
+        print(f"Wrote module manifest: {manifest_path.relative_to(repo_root)}")
         if not args.local_only:
             updated_topo = load_project_topology(repo_root)
             res = api_request(cfg, "POST", "/v1/modules/sync", body={"modules": [updated_topo["modules"][args.name]]})
-            print(f"[REGISTERED] 模块 '{args.name}' 已注册到服务端并建立订阅游标 (depends_on={depends_on})")
+            print(f"[REGISTERED] Module '{args.name}' registered on server with subscription cursor (depends_on={depends_on})")
         return 0
 
     if args.mod_action == "rename":
@@ -890,12 +891,12 @@ def cmd_module(args: argparse.Namespace, repo_root: Path) -> int:
             "/v1/modules/rename",
             body={"old_name": args.old_name, "new_name": args.new_name},
         )
-        print(f"[RENAMED] {res['old_name']} -> {res['new_name']} (订阅与未读状态已平滑迁移)")
+        print(f"[RENAMED] {res['old_name']} -> {res['new_name']} (subscriptions and unread states migrated)")
         return 0
 
     if args.mod_action == "archive":
         res = api_request(cfg, "POST", "/v1/modules/archive", body={"name": args.name})
-        print(f"[ARCHIVED] 模块 '{res['archived']}' 已归档，已停止向其路由通知")
+        print(f"[ARCHIVED] Module '{res['archived']}' archived; routing disabled")
         return 0
 
     return 1
@@ -1051,7 +1052,7 @@ def main() -> int:
     try:
         return handlers[args.cmd](args, repo_root)
     except Exception as e:
-        print(f"错误: {e}", file=sys.stderr)
+        print(f"Error: {e}", file=sys.stderr)
         return 1
 
 

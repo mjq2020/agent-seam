@@ -15,7 +15,7 @@ When multiple developers build a large modular project with AI coding agents (An
 3. **Agents over-edit**: Given an upstream change notice, an eager agent often refactors 20 internal files instead of applying a minimal boundary adaptation.
 
 **Agent Seam** solves this with a tiny, self-hosted contract bus and a progressive-disclosure Agent Skill:
-- **0 baseline token overhead**: Internal-only code changes never wake the skill; empty inboxes inject 0 tokens.
+- **0 baseline token overhead (without hiding notices)**: Internal-only code changes never wake the skill; empty inboxes inject 0 tokens. Pending notices inject compact 1-line summaries (up to configurable `session_start_max_lines`, default `20`, `0` = unlimited), while any overflow is preserved as an ultra-dense `ID + contract_key` index for the agent and shown in full to the user via `user_markdown`.
 - **Zero pip dependencies**: Both server and CLI run on pure **Python 3 standard library + SQLite**.
 - **Works with any AI tool**: Native support for Antigravity, Claude Code, Codex, Cursor, **and** web-based LLMs (ChatGPT / Grok) via universal Git hooks, CLI, and a built-in Web Dashboard.
 - **Anti-over-editing guardrails**: Two-phase Read-Only Triage -> Human Approval -> Adapter-Layer Priority -> Diff Budget Check (`max_files` / `max_lines` / module boundary / no cascade export edits) -> `dispute` escape hatch.

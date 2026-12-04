@@ -36,9 +36,9 @@ python3 "$CHECKER" --mode check-diff --range "$RANGE"
 RC=$?
 if [ "$RC" -eq 2 ]; then
   echo ""
-  echo "[AgentSeam] 若确认本次改动无需通知其他模块，可执行:"
-  echo "  python3 .agents/skills/agent-seam/scripts/seam_cli.py skip --reason \"无外部契约影响\""
-  echo "或使用 git push --no-verify 强制跳过。"
+  echo "[AgentSeam] If this change has no external contract impact, mark it skipped:"
+  echo "  python3 .agents/skills/agent-seam/scripts/seam_cli.py skip --reason \"no external contract impact\""
+  echo "Or bypass once with: git push --no-verify"
   exit 1
 fi
 exit 0
