@@ -76,10 +76,10 @@ curl -fsS http://<server_host>:8787/health
    - 按需将 `../resources/templates/bridges/` 下的 3 行桥接片段加入 `CLAUDE.md` / `.cursor/rules/`。
 5. 初始化负责人本机配置并同步模块拓扑到服务端：
    ```bash
-   python3 ./scripts/seam_cli.py init \
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py init \
      --project <project_name> --server http://<server_host>:8787 \
      --token <generated_token> --module <your_module> --install-hooks --non-interactive
-   python3 ./scripts/seam_cli.py module sync
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py module sync
    ```
 6. **交付物提醒**：
    - 将 `.agents/`、`.githooks/`、各模块 `.seam-module.json` 提交到 Git；

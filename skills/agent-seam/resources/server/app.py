@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 HOST = os.environ.get("SEAM_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SEAM_PORT", "8787"))
@@ -117,6 +117,8 @@ def init_db(db_path: str = DB_PATH) -> tuple[str | None, str | None]:
                 author TEXT NOT NULL DEFAULT '',
                 version INTEGER NOT NULL DEFAULT 1,
                 archived INTEGER NOT NULL DEFAULT 0,
+                retracted INTEGER NOT NULL DEFAULT 0,
+                retract_reason TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -148,6 +150,14 @@ def init_db(db_path: str = DB_PATH) -> tuple[str | None, str | None]:
             );
             """
         )
+        conn.commit()
+
+        # Backward-compatible schema migration for existing v1.0 SQLite databases
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(notices)").fetchall()}
+        if "retracted" not in cols:
+            conn.execute("ALTER TABLE notices ADD COLUMN retracted INTEGER NOT NULL DEFAULT 0")
+        if "retract_reason" not in cols:
+            conn.execute("ALTER TABLE notices ADD COLUMN retract_reason TEXT NOT NULL DEFAULT ''")
         conn.commit()
 
         generated_token: str | None = None
@@ -239,6 +249,8 @@ def serialize_notice(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, An
         "author": row["author"],
         "version": row["version"],
         "archived": bool(row["archived"]),
+        "retracted": bool(row["retracted"]) if "retracted" in row.keys() else False,
+        "retract_reason": row["retract_reason"] if "retract_reason" in row.keys() else "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "status_by_module": status_by_module,
@@ -247,6 +259,11 @@ def serialize_notice(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, An
 
 
 def format_compact_line(n: dict[str, Any], state_status: str = "unread") -> str:
+    if n.get("_disputed_by"):
+        by = n["_disputed_by"]
+        reason = n.get("_dispute_note", "")
+        reason_s = f" (reason: {reason})" if reason else ""
+        return f"[#{n['id']}][DISPUTED-BY:{by}][{n['from_module']}->{by}] {n['summary']}{reason_s}"
     sev = n["severity"].upper()
     stg = n["stage"].upper()
     st_tag = f"[{state_status.upper()}]" if state_status != "unread" else ""
@@ -611,6 +628,9 @@ class AgentSeamHandler(BaseHTTPRequestHandler):
                 if action in {"ack", "dispute", "ignore"}:
                     status_map = {"ack": "acked", "dispute": "disputed", "ignore": "ignored"}
                     self._handle_update_state(conn, project, notice_id, status_map[action])
+                    return
+                if action == "retract":
+                    self._handle_retract_notice(conn, project, notice_id)
                     return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint not found"})
@@ -1008,65 +1028,110 @@ class AgentSeamHandler(BaseHTTPRequestHandler):
         raw_mod = (qs.get("module", [""])[0]).strip()
         if not raw_mod:
             raise ValueError("Missing query param 'module'")
-        module = resolve_module_name(conn, project, raw_mod)
+        modules = []
+        for m in raw_mod.split(","):
+            m = m.strip()
+            if m:
+                rm = resolve_module_name(conn, project, m)
+                if rm not in modules:
+                    modules.append(rm)
+        if not modules:
+            raise ValueError("Missing valid module name")
+
         target_branch = (qs.get("target_branch", [""])[0]).strip()
         include_draft = (qs.get("include_draft", ["1"])[0]).lower() not in {"0", "false", "no"}
         include_additive = (qs.get("include_additive", ["0"])[0]).lower() in {"1", "true", "yes"}
         fmt = (qs.get("format", ["json"])[0]).strip().lower()
 
-        # Fetch subscription cursors so new modules aren't flooded with old active notices
-        sub_cursors = {
-            r["producer_module"]: r["subscribed_at"]
-            for r in conn.execute(
-                "SELECT producer_module, subscribed_at FROM subscriptions WHERE project = ? AND consumer_module = ?",
-                (project, module),
-            ).fetchall()
-        }
-
-        query = """
-            SELECT n.*, ns.status AS mod_status, ns.note AS mod_note, ns.target_branch AS state_branch
-            FROM notices n
-            LEFT JOIN notice_states ns
-                ON ns.notice_id = n.id AND ns.module = ?
-                AND (? = '' OR ns.target_branch = ?)
-            WHERE n.project = ? AND n.archived = 0
-            ORDER BY
-                CASE n.severity WHEN 'breaking' THEN 0 WHEN 'behavior' THEN 1 WHEN 'deprecation' THEN 2 ELSE 3 END,
-                n.updated_at DESC
-        """
-        rows = conn.execute(query, (module, target_branch, target_branch, project)).fetchall()
-
         items: list[dict[str, Any]] = []
-        for r in rows:
-            to_mods = json.loads(r["to_modules_json"] or "[]")
-            is_explicit = module in to_mods
-            sub_ts = sub_cursors.get(r["from_module"])
-            if not is_explicit and not sub_ts:
-                continue
-            if not include_draft and r["stage"] == "draft":
-                continue
-            if not include_additive and r["severity"] not in NOTIFY_SEVERITIES:
-                continue
+        seen_keys: set[tuple[str, int, str]] = set()
 
-            mod_status = r["mod_status"] or "unread"
-            if mod_status not in {"unread", "disputed"}:
+        # 1. Two-way dispute loop: surface outgoing notices published by caller's module(s) that consumers disputed
+        placeholders = ",".join("?" for _ in modules)
+        disp_rows = conn.execute(
+            f"""
+            SELECT n.*, ns.module AS disputed_by, ns.note AS dispute_note
+            FROM notices n
+            JOIN notice_states ns ON ns.notice_id = n.id
+            WHERE n.project = ? AND n.archived = 0
+              AND n.from_module IN ({placeholders})
+              AND ns.status = 'disputed'
+              AND (? = '' OR ns.target_branch = ?)
+            ORDER BY ns.updated_at DESC
+            """,
+            (project, *modules, target_branch, target_branch),
+        ).fetchall()
+        for r in disp_rows:
+            k = ("disputed_out", r["id"], r["disputed_by"])
+            if k in seen_keys:
                 continue
-
-            # Cursor rule: if newly subscribed after an active notice was already published (and not explicitly targeted), skip
-            if sub_ts and not is_explicit and r["stage"] == "active" and r["created_at"] < sub_ts:
-                continue
-
+            seen_keys.add(k)
             item = serialize_notice(conn, r)
-            item["_inbox_module"] = module
-            item["_inbox_status"] = mod_status
+            item["_inbox_module"] = r["from_module"]
+            item["_inbox_status"] = "disputed_out"
+            item["_disputed_by"] = r["disputed_by"]
+            item["_dispute_note"] = r["dispute_note"]
             items.append(item)
+
+        # 2. Incoming notices for each owned module
+        for module in modules:
+            sub_cursors = {
+                r["producer_module"]: r["subscribed_at"]
+                for r in conn.execute(
+                    "SELECT producer_module, subscribed_at FROM subscriptions WHERE project = ? AND consumer_module = ?",
+                    (project, module),
+                ).fetchall()
+            }
+            query = """
+                SELECT n.*, ns.status AS mod_status, ns.note AS mod_note, ns.target_branch AS state_branch
+                FROM notices n
+                LEFT JOIN notice_states ns
+                    ON ns.notice_id = n.id AND ns.module = ?
+                    AND (? = '' OR ns.target_branch = ?)
+                WHERE n.project = ? AND n.archived = 0
+                ORDER BY
+                    CASE n.severity WHEN 'breaking' THEN 0 WHEN 'behavior' THEN 1 WHEN 'deprecation' THEN 2 ELSE 3 END,
+                    n.updated_at DESC
+            """
+            rows = conn.execute(query, (module, target_branch, target_branch, project)).fetchall()
+
+            for r in rows:
+                to_mods = json.loads(r["to_modules_json"] or "[]")
+                is_explicit = module in to_mods
+                sub_ts = sub_cursors.get(r["from_module"])
+                if not is_explicit and not sub_ts:
+                    continue
+                if not include_draft and r["stage"] == "draft":
+                    continue
+                if not include_additive and r["severity"] not in NOTIFY_SEVERITIES:
+                    continue
+
+                mod_status = r["mod_status"] or "unread"
+                if mod_status not in {"unread", "disputed"}:
+                    continue
+
+                # Cursor rule: if newly subscribed after an active notice was already published (and not explicitly targeted), skip
+                if sub_ts and not is_explicit and r["stage"] == "active" and r["created_at"] < sub_ts:
+                    continue
+
+                k = ("in", r["id"], module)
+                if k in seen_keys:
+                    continue
+                seen_keys.add(k)
+                item = serialize_notice(conn, r)
+                item["_inbox_module"] = module
+                item["_inbox_status"] = mod_status
+                items.append(item)
 
         if fmt == "compact":
             lines = [format_compact_line(it, it["_inbox_status"]) for it in items]
             self._send_text(HTTPStatus.OK, "\n".join(lines))
             return
 
-        self._send_json(HTTPStatus.OK, {"project": project, "module": module, "count": len(items), "notices": items})
+        self._send_json(
+            HTTPStatus.OK,
+            {"project": project, "module": ",".join(modules), "modules": modules, "count": len(items), "notices": items},
+        )
 
     def _handle_list_notices(self, conn: sqlite3.Connection, project: str, qs: dict[str, list[str]]) -> None:
         from_mod = (qs.get("from_module", [""])[0]).strip()
@@ -1170,6 +1235,38 @@ class AgentSeamHandler(BaseHTTPRequestHandler):
             if states and all(s["status"] in {"acked", "ignored"} for s in states):
                 conn.execute("UPDATE notices SET archived = 1, updated_at = ? WHERE id = ?", (now, notice_id))
 
+        conn.commit()
+        updated_row = conn.execute("SELECT * FROM notices WHERE id = ?", (notice_id,)).fetchone()
+        self._send_json(HTTPStatus.OK, {"ok": True, "notice": serialize_notice(conn, updated_row)})
+
+    def _handle_retract_notice(self, conn: sqlite3.Connection, project: str, notice_id: int) -> None:
+        row = conn.execute(
+            "SELECT * FROM notices WHERE id = ? AND project = ?",
+            (notice_id, project),
+        ).fetchone()
+        if not row:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Notice #{notice_id} not found"})
+            return
+        data = self._read_json()
+        reason = str(data.get("reason", "")).strip()[:MAX_FIELD_LEN] or "retracted by author"
+        author = str(data.get("author", "")).strip()
+        now = utc_now()
+        conn.execute(
+            "INSERT INTO notice_history(notice_id, version, snapshot_json, archived_at) VALUES(?, ?, ?, ?)",
+            (notice_id, row["version"], json.dumps(dict(row), ensure_ascii=False), now),
+        )
+        conn.execute(
+            "UPDATE notices SET archived = 1, retracted = 1, retract_reason = ?, updated_at = ? WHERE id = ?",
+            (reason, now, notice_id),
+        )
+        conn.execute(
+            """
+            UPDATE notice_states
+            SET status = 'ignored', note = ?, updated_by = CASE WHEN ? != '' THEN ? ELSE updated_by END, updated_at = ?
+            WHERE notice_id = ? AND status IN ('unread', 'disputed')
+            """,
+            (f"retracted: {reason}", author, author, now, notice_id),
+        )
         conn.commit()
         updated_row = conn.execute("SELECT * FROM notices WHERE id = ?", (notice_id,)).fetchone()
         self._send_json(HTTPStatus.OK, {"ok": True, "notice": serialize_notice(conn, updated_row)})

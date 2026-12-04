@@ -170,6 +170,18 @@ def save_user_config(cfg: dict[str, Any]) -> None:
         pass
 
 
+def parse_modules_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        items = [str(x).strip() for x in raw]
+    else:
+        items = [x.strip() for x in str(raw or "").split(",")]
+    out: list[str] = []
+    for x in items:
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
 def resolve_runtime_config(repo_root: Path, args: argparse.Namespace | None = None) -> dict[str, Any]:
     topo = load_project_topology(repo_root)
     ucfg = load_user_config()
@@ -203,18 +215,23 @@ def resolve_runtime_config(repo_root: Path, args: argparse.Namespace | None = No
     if not author:
         _, git_name = run_git(["config", "user.name"], repo_root)
         author = git_name or os.environ.get("USER", "dev")
-    module = (
+
+    raw_mod = (
         getattr(args, "module", None)
         or os.environ.get("AGENT_SEAM_MODULE")
+        or proj_ucfg.get("modules")
         or proj_ucfg.get("module")
+        or ucfg.get("modules")
         or ucfg.get("module", "")
     )
+    modules = parse_modules_list(raw_mod)
     return {
         "project": project,
         "server_url": server_url,
         "token": token,
         "author": author,
-        "module": module,
+        "module": modules[0] if modules else "",
+        "modules": modules,
         "topology": topo,
     }
 
@@ -267,28 +284,106 @@ def check_secrets(texts: list[str]) -> list[str]:
     return hits
 
 
-def current_git_diff_hash(repo_root: Path) -> str:
-    _, diff_wt = run_git(["diff", "--name-status"], repo_root)
-    _, diff_st = run_git(["diff", "--cached", "--name-status"], repo_root)
-    _, head_sha = run_git(["rev-parse", "--short", "HEAD"], repo_root)
-    blob = f"{head_sha}\n{diff_wt}\n{diff_st}".encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()[:16]
+def resolve_git_dir(repo_root: Path) -> Path | None:
+    """Resolve actual git dir (works for normal repos, git worktrees, and submodules)."""
+    rc, out = run_git(["rev-parse", "--git-dir"], repo_root)
+    if rc == 0 and out:
+        gd = Path(out)
+        if not gd.is_absolute():
+            gd = (repo_root / gd).resolve()
+        if gd.is_dir():
+            return gd
+    fallback = repo_root / ".git"
+    return fallback if fallback.is_dir() else None
 
 
-def record_local_marker(repo_root: Path, kind: str, detail: str = "") -> None:
-    git_dir = repo_root / ".git"
-    if not git_dir.is_dir():
+def file_content_hash(repo_root: Path, rel_path: str) -> str:
+    p = repo_root / rel_path
+    if not p.is_file():
+        return "DELETED"
+    try:
+        return hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+    except Exception:
+        return "UNREADABLE"
+
+
+def load_local_marker(repo_root: Path) -> dict[str, Any]:
+    git_dir = resolve_git_dir(repo_root)
+    if not git_dir:
+        return {}
+    marker_file = git_dir / ".agent-seam-marker.json"
+    if not marker_file.exists():
+        return {}
+    try:
+        data = json.loads(marker_file.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_local_marker(repo_root: Path, data: dict[str, Any]) -> None:
+    git_dir = resolve_git_dir(repo_root)
+    if not git_dir:
         return
     marker_file = git_dir / ".agent-seam-marker.json"
-    payload = {
-        "diff_hash": current_git_diff_hash(repo_root),
-        "kind": kind,
-        "detail": detail,
-    }
     try:
-        marker_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        marker_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
+
+
+def get_working_changed_files(repo_root: Path) -> list[str]:
+    files: set[str] = set()
+    for args in (["diff", "--name-only"], ["diff", "--cached", "--name-only"], ["ls-files", "--others", "--exclude-standard"]):
+        _, out = run_git(args, repo_root)
+        files.update(x.strip() for x in out.splitlines() if x.strip())
+    if not files:
+        # If developer already committed before running publish/skip, also capture latest commit files
+        rc, out = run_git(["diff", "--name-only", "HEAD~1", "HEAD"], repo_root)
+        if rc == 0:
+            files.update(x.strip() for x in out.splitlines() if x.strip())
+    return sorted(files)
+
+
+def record_local_marker(repo_root: Path, kind: str, detail: str = "", files: list[str] | None = None) -> None:
+    """Record per-file content hashes so publish/skip survives git commit -> git push without false blocks."""
+    marker = load_local_marker(repo_root)
+    handled_files: dict[str, str] = dict(marker.get("handled_files") or {})
+    target_files = files if files is not None else get_working_changed_files(repo_root)
+    for f in target_files:
+        handled_files[f] = file_content_hash(repo_root, f)
+    # Cap stored file hashes to keep marker tiny
+    if len(handled_files) > 200:
+        for k in list(handled_files.keys())[:-200]:
+            handled_files.pop(k, None)
+    marker["handled_files"] = handled_files
+    marker["last_kind"] = kind
+    marker["last_detail"] = detail
+    save_local_marker(repo_root, marker)
+
+
+def infer_from_module_from_diff(repo_root: Path, topo: dict[str, Any], preferred_modules: list[str]) -> str:
+    changed = get_working_changed_files(repo_root)
+    modules = topo.get("modules") or {}
+    export_hits: list[str] = []
+    path_hits: list[str] = []
+    for f in changed:
+        for mname, mcfg in modules.items():
+            if mcfg.get("status", "active") != "active":
+                continue
+            if any(match_glob(f, ex) for ex in (mcfg.get("exports") or [])):
+                if mname not in export_hits:
+                    export_hits.append(mname)
+            if any(match_glob(f, mp) for mp in (mcfg.get("paths") or [])):
+                if mname not in path_hits:
+                    path_hits.append(mname)
+    for cand_list in (export_hits, path_hits):
+        for pm in preferred_modules:
+            if pm in cand_list:
+                return pm
+        if len(cand_list) == 1:
+            return cand_list[0]
+    return preferred_modules[0] if preferred_modules else ""
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -407,21 +502,23 @@ def cmd_init(args: argparse.Namespace, repo_root: Path) -> int:
         if not module:
             known = sorted(topo.get("modules", {}).keys())
             hint = f" ({', '.join(known)})" if known else ""
-            module = input(f"Your primary module{hint}: ").strip()
+            module = input(f"Your module(s), comma-separated for multiple{hint}: ").strip()
 
     if not project or not server_url or not token:
         print("错误: project、server_url 和 token 均不能为空。", file=sys.stderr)
         return 1
 
+    modules = parse_modules_list(module)
     ucfg.setdefault("projects", {})[project] = {
         "server_url": server_url.rstrip("/"),
         "token": token,
         "author": author,
-        "module": module,
+        "module": modules[0] if modules else "",
+        "modules": modules,
     }
     ucfg["default_project"] = project
     save_user_config(ucfg)
-    print(f"已保存本机配置到 {USER_CONFIG_PATH} (project={project}, module={module or '-'})")
+    print(f"已保存本机配置到 {USER_CONFIG_PATH} (project={project}, modules={','.join(modules) or '-'})")
 
     # Optionally configure git hooksPath if .githooks exists
     if args.install_hooks and (repo_root / ".githooks").is_dir():
@@ -455,7 +552,7 @@ def cmd_publish(args: argparse.Namespace, repo_root: Path) -> int:
     else:
         _, branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo_root)
         _, commit_sha = run_git(["rev-parse", "--short", "HEAD"], repo_root)
-        from_mod = args.from_module or cfg["module"]
+        from_mod = args.from_module or infer_from_module_from_diff(repo_root, cfg["topology"], cfg["modules"])
         if not from_mod:
             raise RuntimeError("请指定 --from 模块名，或在 init 中配置默认模块。")
         to_mods = [m.strip() for m in (args.to or "").split(",") if m.strip()]
@@ -504,11 +601,11 @@ def cmd_publish(args: argparse.Namespace, repo_root: Path) -> int:
 
 def cmd_inbox(args: argparse.Namespace, repo_root: Path) -> int:
     cfg = resolve_runtime_config(repo_root, args)
-    mod = args.module or cfg["module"]
-    if not mod:
+    mods = parse_modules_list(args.module) if args.module else cfg["modules"]
+    if not mods:
         raise RuntimeError("请指定 --module 或先运行 `seam_cli.py init` 绑定默认模块。")
     q: dict[str, str] = {
-        "module": mod,
+        "module": ",".join(mods),
         "format": args.format,
         "include_draft": "0" if args.active_only else "1",
         "include_additive": "1" if args.include_additive else "0",
@@ -638,6 +735,17 @@ def cmd_ignore(args: argparse.Namespace, repo_root: Path) -> int:
     }
     api_request(cfg, "POST", f"/v1/notices/{args.notice_id}/ignore", body=payload)
     print(f"[IGNORED] Notice #{args.notice_id} 已标记为忽略 (module={mod})")
+    return 0
+
+
+def cmd_retract(args: argparse.Namespace, repo_root: Path) -> int:
+    cfg = resolve_runtime_config(repo_root, args)
+    payload = {
+        "reason": args.reason or "retracted by author",
+        "author": cfg["author"],
+    }
+    api_request(cfg, "POST", f"/v1/notices/{args.notice_id}/retract", body=payload)
+    print(f"[RETRACTED] Notice #{args.notice_id} 已撤回并归档 (reason: {payload['reason']})")
     return 0
 
 
@@ -805,7 +913,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # init
     sp = sub.add_parser("init", parents=[common], help="Initialize local developer config")
-    sp.add_argument("--module", help="Primary module name")
+    sp.add_argument("--module", help="Module name(s), comma-separated for multiple (e.g. order,billing)")
     sp.add_argument("--install-hooks", action="store_true", help="Configure git core.hooksPath=.githooks")
     sp.add_argument("--non-interactive", action="store_true")
 
@@ -868,6 +976,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--target-branch", default="")
     sp.add_argument("--reason", default="not applicable")
 
+    # retract
+    sp = sub.add_parser("retract", parents=[common], help="Retract/withdraw a published notice (e.g. abandoned draft)")
+    sp.add_argument("notice_id", type=int)
+    sp.add_argument("--reason", default="retracted by author", help="Retraction reason")
+
     # promote
     sp = sub.add_parser("promote", parents=[common], help="Promote draft notices to active (for PR merge / CI)")
     sp.add_argument("--branch", default="", help="Feature branch to promote")
@@ -928,6 +1041,7 @@ def main() -> int:
         "ack": cmd_ack,
         "dispute": cmd_dispute,
         "ignore": cmd_ignore,
+        "retract": cmd_retract,
         "promote": cmd_promote,
         "history": cmd_history,
         "prompt": cmd_prompt,

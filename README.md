@@ -122,6 +122,12 @@ python3 .agents/skills/agent-seam/scripts/seam_cli.py show 1
 python3 .agents/skills/agent-seam/scripts/seam_cli.py ack 1 --note "adapted in OrderClient"
 python3 .agents/skills/agent-seam/scripts/seam_cli.py dispute 1 --reason "rounding conflict"
 
+# Producer: retract an abandoned draft / cancelled notice
+python3 .agents/skills/agent-seam/scripts/seam_cli.py retract 1 --reason "approach abandoned"
+
+# Multi-module ownership (comma-separated)
+python3 .agents/skills/agent-seam/scripts/seam_cli.py init --module "order,billing" --token <token>
+
 # Export compact guarded prompt for ChatGPT / Grok web UI
 python3 .agents/skills/agent-seam/scripts/seam_cli.py prompt 1
 

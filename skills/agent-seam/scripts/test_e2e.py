@@ -294,7 +294,118 @@ def main() -> int:
             assert r_arc.returncode == 0 and "[ARCHIVED]" in r_arc.stdout, r_arc.stdout
             print("[PASS] 10. Web-AI prompt export, dispute, unregistered dir detection, rename & archive")
 
-            print("\nALL 10 E2E CHECKS PASSED!")
+            # Clean up untracked analytics & billing edits for v1.1 checks
+            run_cmd(["git", "checkout", "--", "."], repo, env)
+            (repo / "services" / "analytics" / "main.py").unlink()
+            (repo / "services" / "analytics").rmdir()
+
+            # 11. Content-hash survives publish -> git commit -> pre-push check-diff (zero false block), re-edit re-triggers
+            (repo / "services" / "order" / "api" / "create.py").write_text("amount_cents = 200\n", encoding="utf-8")
+            r_pub3 = run_cmd(
+                [
+                    sys.executable, str(CLI_PATH), "publish",
+                    "--from", "order", "--key", "api:POST:/v1/orders/v2",
+                    "--severity", "breaking", "--stage", "draft",
+                    "--summary", "v2 endpoint test",
+                ],
+                repo,
+                env,
+            )
+            assert r_pub3.returncode == 0, r_pub3.stderr
+            run_cmd(["git", "add", "services/order/api/create.py"], repo, env)
+            run_cmd(["git", "commit", "-m", "commit published export change"], repo, env)
+            r_prepush_ok = run_cmd(
+                [sys.executable, str(CHECK_PATH), "--mode", "check-diff", "--range", "HEAD~1..HEAD"],
+                repo,
+                env,
+            )
+            assert r_prepush_ok.returncode == 0, f"Should not false-block after commit: {r_prepush_ok.stdout}"
+
+            # Editing export file AGAIN must re-trigger check-diff
+            (repo / "services" / "order" / "api" / "create.py").write_text("amount_cents = 300\n", encoding="utf-8")
+            r_reedit = run_cmd([sys.executable, str(CHECK_PATH), "--mode", "check-diff"], repo, env)
+            assert r_reedit.returncode == 2, f"Re-editing export file should trigger: {r_reedit.stdout}"
+            print("[PASS] 11. Per-file content-hash survives commit->push & re-triggers on subsequent edits")
+
+            # 12. Stop hook per-conversationId anti-nag + stdin cwd resolution from outside repo
+            r_stop1 = run_cmd(
+                [sys.executable, str(CHECK_PATH), "--mode", "agy-stop"],
+                tmp,  # Run OUTSIDE repo to prove stdin cwd works for global installs!
+                env,
+                stdin_text=json.dumps({"cwd": str(repo), "conversationId": "conv-abc", "terminationReason": "NO_TOOL_CALL"}),
+            )
+            assert json.loads(r_stop1.stdout).get("decision") == "continue", r_stop1.stdout
+            r_stop2 = run_cmd(
+                [sys.executable, str(CHECK_PATH), "--mode", "agy-stop"],
+                tmp,
+                env,
+                stdin_text=json.dumps({"cwd": str(repo), "conversationId": "conv-abc", "terminationReason": "NO_TOOL_CALL"}),
+            )
+            assert json.loads(r_stop2.stdout) == {}, f"Same conversationId should not nag twice: {r_stop2.stdout}"
+            run_cmd(["git", "checkout", "--", "."], repo, env)
+            print("[PASS] 12. Stop hook per-conversationId anti-nag & stdin cwd resolution")
+
+            # 13. Two-way dispute loop (producer sees DISPUTED-BY) + Retract clears both sides
+            r_order_inb = run_cmd(
+                [sys.executable, str(CLI_PATH), "inbox", "--module", "order", "--format", "compact"],
+                repo,
+                env,
+            )
+            assert "[DISPUTED-BY:billing]" in r_order_inb.stdout and "#2" in r_order_inb.stdout, r_order_inb.stdout
+
+            r_ret = run_cmd([sys.executable, str(CLI_PATH), "retract", "2", "--reason", "abandoned"], repo, env)
+            assert r_ret.returncode == 0 and "[RETRACTED]" in r_ret.stdout, r_ret.stdout + r_ret.stderr
+            r_order_inb2 = run_cmd(
+                [sys.executable, str(CLI_PATH), "inbox", "--module", "order", "--format", "compact"],
+                repo,
+                env,
+            )
+            assert "#2" not in r_order_inb2.stdout, r_order_inb2.stdout
+            print("[PASS] 13. Two-way DISPUTED-BY feedback in producer inbox & retract workflow")
+
+            # 14. Multi-module ownership & SessionStart top-10 hard token cap
+            r_multi_init = run_cmd(
+                [sys.executable, str(CLI_PATH), "init", "--token", token, "--author", "lead", "--module", "order,billing", "--non-interactive"],
+                repo,
+                env,
+            )
+            assert r_multi_init.returncode == 0, r_multi_init.stderr
+            for i in range(12):
+                rp = run_cmd(
+                    [
+                        sys.executable, str(CLI_PATH), "publish",
+                        "--from", "order", "--key", f"api:GET:/v1/bulk/{i}",
+                        "--severity", "breaking", "--stage", "draft",
+                        "--summary", f"bulk breaking change {i}",
+                    ],
+                    repo,
+                    env,
+                )
+                assert rp.returncode == 0, rp.stderr
+            r_ss_cap = run_cmd(
+                [sys.executable, str(CHECK_PATH), "--mode", "agy-session-start"],
+                tmp,
+                env,
+                stdin_text=json.dumps({"cwd": str(repo)}),
+            )
+            cap_msg = json.loads(r_ss_cap.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+            assert "more; run seam_cli.py inbox" in cap_msg, cap_msg
+            print("[PASS] 14. Multi-module ownership & SessionStart top-10 token ceiling")
+
+            # 15. Git worktree support (.git is a file, not a directory)
+            wt_dir = tmp / "repo-wt"
+            run_cmd(["git", "worktree", "add", "-b", "feat/wt-test", str(wt_dir)], repo, env)
+            assert (wt_dir / ".git").is_file(), "Expected .git to be a file in git worktree"
+            (wt_dir / "services" / "order" / "api" / "create.py").write_text("amount_cents = 999\n", encoding="utf-8")
+            r_wt_chk1 = run_cmd([sys.executable, str(CHECK_PATH), "--mode", "check-diff"], wt_dir, env)
+            assert r_wt_chk1.returncode == 2, r_wt_chk1.stdout
+            r_wt_skip = run_cmd([sys.executable, str(CLI_PATH), "skip", "--reason", "wt internal"], wt_dir, env)
+            assert r_wt_skip.returncode == 0, r_wt_skip.stderr
+            r_wt_chk2 = run_cmd([sys.executable, str(CHECK_PATH), "--mode", "check-diff"], wt_dir, env)
+            assert r_wt_chk2.returncode == 0, f"Worktree marker should mark file handled: {r_wt_chk2.stdout}"
+            print("[PASS] 15. Git worktree (.git file) marker & boundary check")
+
+            print("\nALL 15 E2E CHECKS PASSED!")
             return 0
         finally:
             httpd.shutdown()

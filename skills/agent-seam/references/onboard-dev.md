@@ -10,17 +10,17 @@
 ## Step 2：向开发者收集 3 项本机信息
 只问必要问题（不要让用户手改配置文件）：
 1. **你的署名（author）**：默认可取 `git config user.name`；
-2. **你主要负责的模块（module）**：列出仓库已有模块供选择（若正在创建全新模块，先按 [module-evolution.md](./module-evolution.md) 注册）；
+2. **你负责的模块（module）**：列出仓库已有模块供选择（若一人负责多个模块，支持逗号分隔如 `order,billing`；若正在创建全新模块，先按 [module-evolution.md](./module-evolution.md) 注册）；
 3. **团队项目 Token（X-Project-Token）**：从项目负责人处获取。
 
 ## Step 3：自动执行初始化与校验
 ```bash
-python3 ./scripts/seam_cli.py init \
+python3 .agents/skills/agent-seam/scripts/seam_cli.py init \
   --project "<project>" \
   --server "<server_url>" \
   --token "<token>" \
   --author "<author>" \
-  --module "<module>" \
+  --module "<module_or_comma_list>" \
   --install-hooks \
   --non-interactive
 ```
@@ -31,7 +31,7 @@ python3 ./scripts/seam_cli.py init \
 
 ## Step 4：检查当前未读摘要
 ```bash
-python3 ./scripts/seam_cli.py inbox --format compact
+python3 .agents/skills/agent-seam/scripts/seam_cli.py inbox --format compact
 ```
 - 若返回为空：告知开发者“接入成功，当前模块暂无未读跨模块变更”。
 - 若有未读：仅展示单行摘要，**不要擅自开始修改代码**，由开发者决定何时处理。

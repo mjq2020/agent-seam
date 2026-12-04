@@ -105,6 +105,8 @@ python3 .agents/skills/agent-seam/scripts/seam_cli.py init \
 
 * **渐进接入**：先挑最常发生接口碰撞的 2~4 个模块配置 `.seam-module.json`，初期把 `module_roots` 留空 `[]`，不打扰其余老目录。
 * **多仓库微服务 / 前后端分离**：多个 Git 仓库在各自 `.agents/modules.json` 填写相同的 `project` 与 `server_url` 即可共享同一依赖路由图。
+* **多模块负责人与双向闭环**：`init --module "order,billing"` 支持一人绑定多个模块；上游发出的通知若被下游标为 `dispute`，会自动以 `[DISPUTED-BY:...]` 回到上游收件箱；方案取消可用 `seam_cli.py retract <id>` 一键撤回。
+* **兼容 Git Worktree & 防误拦截**：本地标记基于导出文件内容哈希持久化，`publish/skip -> git commit -> git push` 全流程零误报；`SessionStart` 硬上限 Top 10 摘要防止休假归来 Token 爆炸；`Stop` Hook 按 `conversationId` 去重防止问答会话反复打扰。
 * **动态增删模块**：新增模块执行 `seam_cli.py module register ...` 自动创建订阅游标，不会灌入历史旧通知；支持 `module rename` 与 `module archive`。
 
 ---

@@ -17,7 +17,7 @@
    - 隐式共享资源 `shared_resources`（可选，如 `redis:rec:*`）
 2. 执行注册命令（自动生成 `.seam-module.json` 并同步到服务端建立订阅游标）：
    ```bash
-   python3 ./scripts/seam_cli.py module register \
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py module register \
      --name recommendation \
      --dir services/recommendation \
      --exports "api/**,events/**" \
@@ -25,7 +25,7 @@
    ```
 3. 若新模块想主动了解上游最近几天的最新契约动态（按需，不污染收件箱）：
    ```bash
-   python3 ./scripts/seam_cli.py history --from order --days 7
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py history --from order --days 7
    ```
 4. 提醒开发者将新生成的 `.seam-module.json` 提交到 Git。
 
@@ -36,7 +36,7 @@
 1. 编辑本模块目录下的 `.seam-module.json`，将上游模块名加入（或移出）`depends_on`；
 2. 执行拓扑同步：
    ```bash
-   python3 ./scripts/seam_cli.py module sync
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py module sync
    ```
    *(服务端保留原有订阅的游标，仅为新增依赖创建当前时间戳游标。)*
 
@@ -46,8 +46,8 @@
 1. 修改模块目录 `.seam-module.json` 中的 `name`，并将旧名字写入 `aliases: ["old_name"]`；
 2. 通知服务端平滑迁移订阅关系与未读状态：
    ```bash
-   python3 ./scripts/seam_cli.py module rename <old_name> <new_name>
-   python3 ./scripts/seam_cli.py module sync
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py module rename <old_name> <new_name>
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py module sync
    ```
 
 ---
@@ -66,6 +66,6 @@
 1. 将模块 `.seam-module.json` 的 `status` 改为 `"archived"`（或删除目录）；
 2. 通知服务端归档该模块：
    ```bash
-   python3 ./scripts/seam_cli.py module archive <module_name>
+   python3 .agents/skills/agent-seam/scripts/seam_cli.py module archive <module_name>
    ```
    服务端会立即停止向该模块路由新通知，并将其遗留未读标为 `ignored`。
