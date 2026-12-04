@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Universal Git pre-push hook: checks whether public boundary (exports) or new unregistered module dir changed.
+# Bypass intentionally with: git push --no-verify  OR  seam_cli.py skip --reason "..."
+set -u
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+CHECKER="$REPO_ROOT/.agents/skills/agent-seam/scripts/check_boundary.py"
+[ -f "$CHECKER" ] || exit 0
+
+# Determine comparison base if upstream tracking branch exists
+BASE_REF="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+if [ -n "$BASE_REF" ]; then
+  RANGE="$BASE_REF..HEAD"
+else
+  RANGE="HEAD~1..HEAD"
+fi
+
+python3 "$CHECKER" --mode check-diff --range "$RANGE"
+RC=$?
+if [ "$RC" -eq 2 ]; then
+  echo ""
+  echo "[AgentSeam] 若确认本次改动无需通知其他模块，可执行:"
+  echo "  python3 .agents/skills/agent-seam/scripts/seam_cli.py skip --reason \"无外部契约影响\""
+  echo "或使用 git push --no-verify 强制跳过。"
+  exit 1
+fi
+exit 0

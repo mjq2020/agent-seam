@@ -1,0 +1,19 @@
+[Unit]
+Description=Agent Seam Bus (Zero-Dep Cross-Module Agent Coordination)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=__INSTALL_DIR__
+Environment=SEAM_HOST=0.0.0.0
+Environment=SEAM_PORT=__PORT__
+Environment=SEAM_DB_PATH=__INSTALL_DIR__/data/agent_seam.db
+Environment=SEAM_BOOTSTRAP_PROJECT=__PROJECT__
+Environment=SEAM_BOOTSTRAP_TOKEN=__TOKEN__
+Environment=SEAM_TTL_DAYS=14
+ExecStart=/usr/bin/python3 __INSTALL_DIR__/app.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+---
+description: Cross-module contract change synchronization and anti-over-editing guardrails
+globs: ["**/api/**", "**/proto/**", "**/schema/**", "**/events/**", "**/.seam-module.json"]
+alwaysApply: false
+---
+Follow `.agents/skills/agent-seam/SKILL.md` whenever touching public module boundaries, adapting upstream contract notices, or registering new modules. Always run read-only impact triage and ask for developer approval before editing files for an upstream notice.

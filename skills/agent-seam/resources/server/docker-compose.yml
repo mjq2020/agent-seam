@@ -1,0 +1,14 @@
+services:
+  agent-seam:
+    build: .
+    container_name: agent-seam
+    restart: unless-stopped
+    ports:
+      - "${SEAM_PORT:-8787}:8787"
+    environment:
+      SEAM_BOOTSTRAP_PROJECT: "${SEAM_BOOTSTRAP_PROJECT:-my-project}"
+      SEAM_BOOTSTRAP_TOKEN: "${SEAM_BOOTSTRAP_TOKEN:-}"
+      SEAM_ADMIN_TOKEN: "${SEAM_ADMIN_TOKEN:-}"
+      SEAM_TTL_DAYS: "${SEAM_TTL_DAYS:-14}"
+    volumes:
+      - ./data:/data

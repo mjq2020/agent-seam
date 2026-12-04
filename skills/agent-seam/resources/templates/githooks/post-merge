@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Universal Git post-merge hook (works for AGY, Claude Code, Codex, Cursor, ChatGPT/Grok)
+set -u
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+CLI="$REPO_ROOT/.agents/skills/agent-seam/scripts/seam_cli.py"
+[ -f "$CLI" ] || exit 0
+
+OUT="$(python3 "$CLI" inbox --format compact 2>/dev/null || true)"
+if [ -n "$OUT" ]; then
+  echo ""
+  echo "==================== [AgentSeam 未读跨模块变更] ===================="
+  echo "$OUT"
+  echo "查看详情: python3 .agents/skills/agent-seam/scripts/seam_cli.py show <ID>"
+  echo "网页 AI:  python3 .agents/skills/agent-seam/scripts/seam_cli.py prompt <ID>"
+  echo "======================================================================"
+  echo ""
+fi
+exit 0

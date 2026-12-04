@@ -1,0 +1,18 @@
+{
+  "agent-seam": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./skills/agent-seam/scripts/check_boundary.py --mode agy-session-start",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./skills/agent-seam/scripts/check_boundary.py --mode agy-stop",
+        "timeout": 8
+      }
+    ]
+  }
+}
